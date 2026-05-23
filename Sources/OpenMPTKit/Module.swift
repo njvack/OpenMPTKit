@@ -186,6 +186,10 @@ public final class Module: @unchecked Sendable {
     public var currentPlayingChannels: Int { Int(openmpt_module_get_current_playing_channels(handle)) }
     public var estimatedBPM: Double { openmpt_module_get_current_estimated_bpm(handle) }
 
+    public func channelVUMono(_ channel: Int) -> Float { openmpt_module_get_current_channel_vu_mono(handle, Int32(channel)) }
+    public func channelVULeft(_ channel: Int) -> Float { openmpt_module_get_current_channel_vu_left(handle, Int32(channel)) }
+    public func channelVURight(_ channel: Int) -> Float { openmpt_module_get_current_channel_vu_right(handle, Int32(channel)) }
+
     // MARK: - Playback
 
     /// Total duration of the (currently selected sub-)song in seconds.

@@ -28,8 +28,30 @@ print("Playing:  \(module.title.isEmpty ? url.lastPathComponent : module.title)"
 print("Format:   \(module.typeLong) (\(module.type)), \(module.numChannels)ch")
 print(String(format: "Length:   %.1fs", module.durationSeconds))
 print("Press Ctrl-C to stop.")
+print("")
+
+let displayTask = Task {
+    var lastRow = -1
+    while !Task.isCancelled {
+        let row = module.currentRow
+        if row != lastRow {
+            lastRow = row
+            let pattern = module.currentPattern
+            let order = module.currentOrder
+            let channels = module.numChannels
+            var line = String(format: "%02d/%02d:%03d  ", order, pattern, row)
+            for ch in 0..<channels {
+                line += module.cellFormatted(pattern: pattern, row: row, channel: ch)
+                if ch < channels - 1 { line += " " }
+            }
+            print(line)
+        }
+        try? await Task.sleep(for: .milliseconds(8))
+    }
+}
 
 await player.waitUntilFinished()
+displayTask.cancel()
 
 /// Drives an `AVAudioEngine` source node from a libopenmpt `Module`.
 ///
