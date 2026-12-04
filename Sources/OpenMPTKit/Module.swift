@@ -12,6 +12,10 @@ public enum OpenMPTError: Error, LocalizedError {
 }
 
 /// A loaded tracker module. Wraps an `openmpt_module *` and owns its lifetime.
+///
+/// `Sendable` so it can be handed off to an audio render thread, but libopenmpt
+/// objects are not thread-safe: callers must ensure no two threads use the same
+/// instance at the same time. Load a second instance if two threads need one.
 public final class Module: @unchecked Sendable {
     private let handle: OpaquePointer
 
@@ -174,9 +178,10 @@ public final class Module: @unchecked Sendable {
     // MARK: - Current playback state
     //
     // These accessors read libopenmpt's internal state directly. They are
-    // cheap and lock-free; callers (typically a GUI) should poll them at
-    // their own display rate rather than relying on events from the audio
-    // thread.
+    // cheap but NOT thread-safe: like every other method here, they must not
+    // run concurrently with `renderStereo` on another thread. A GUI should
+    // have the render thread publish these values (e.g. via an atomic)
+    // rather than polling the rendering module directly.
 
     public var currentOrder: Int { Int(openmpt_module_get_current_order(handle)) }
     public var currentPattern: Int { Int(openmpt_module_get_current_pattern(handle)) }
