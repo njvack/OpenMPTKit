@@ -178,6 +178,13 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
     /// Move every snapshot, oldest first, into `other`, leaving this ring
     /// empty. Does not allocate.
     mutating func drain(into other: inout SnapshotRing) {
+        copyAll(into: &other)
+        count = 0
+    }
+
+    /// Copy every snapshot, oldest first, into `other` (keeping the newest
+    /// if `other` is smaller).
+    func copyAll(into other: inout SnapshotRing) {
         precondition(other.channels == channels && other.voicesPerSlot == voicesPerSlot)
         for age in stride(from: count - 1, through: 0, by: -1) {
             let i = slotIndex(age: age)
@@ -190,7 +197,6 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
                 if let base = dstVoices.baseAddress { base.update(from: srcVoices, count: Int(src.voiceCount)) }
             }
         }
-        count = 0
     }
 
     /// The newest snapshot stamped at or before `stamp`; the oldest one if
@@ -228,8 +234,14 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
 final class PlayerShared: Sendable {
     let commands: Mutex<CommandQueue>
     let snapshots: Mutex<SnapshotRing>
+    /// Total latency used for lookups (reported + adjustment), in host ticks.
     let latencyTicks = Atomic<UInt64>(0)
     let channels: Int
+    let voicesPerSlot: Int
+    let sampleRate: Int
+    let sliceFrames: Int
+    /// Reported latency and user adjustment, in seconds. Non-real-time only.
+    private let latency = Mutex<(reported: Double, adjustment: Double)>((0, 0))
 
     static let commandCapacity = 256
 
@@ -237,14 +249,13 @@ final class PlayerShared: Sendable {
     /// 128...1024 frames; 4096 covers large-buffer and low-power cases.
     static let maxCallbackFrames = 4096
 
-    /// Shared-ring slots needed to look back `history`, plus one maximal
-    /// callback of slack because a whole callback publishes at once.
-    static func historyCapacity(history: Duration, sampleRate: Int, sliceFrames: Int) -> Int {
-        let c = history.components
-        let seconds = Double(c.seconds) + Double(c.attoseconds) * 1e-18
-        let historySlices = Int((max(0, seconds) * Double(sampleRate) / Double(sliceFrames)).rounded(.up))
+    /// Shared-ring slots needed for lookups `latency` seconds back: the
+    /// latency itself, one maximal callback (a callback publishes all its
+    /// slices at once), and a two-slice pad for rounding.
+    static func historyCapacity(latency: Double, sampleRate: Int, sliceFrames: Int) -> Int {
+        let latencySlices = Int((max(0, latency) * Double(sampleRate) / Double(sliceFrames)).rounded(.up))
         let callbackSlices = (maxCallbackFrames + sliceFrames - 1) / sliceFrames
-        return max(8, historySlices + callbackSlices)
+        return latencySlices + callbackSlices + 2
     }
 
     /// Staging-ring slots: two maximal callbacks, so one missed try-lock
@@ -253,13 +264,41 @@ final class PlayerShared: Sendable {
         max(8, 2 * ((maxCallbackFrames + sliceFrames - 1) / sliceFrames))
     }
 
-    let voicesPerSlot: Int
-
-    init(channels: Int, snapshotCapacity: Int, voicesPerSlot: Int) {
+    /// `initialCapacity` overrides the latency-derived ring size (tests).
+    init(channels: Int, voicesPerSlot: Int, sampleRate: Int, sliceFrames: Int, initialCapacity: Int? = nil) {
         self.channels = channels
         self.voicesPerSlot = voicesPerSlot
+        self.sampleRate = sampleRate
+        self.sliceFrames = sliceFrames
         commands = Mutex(CommandQueue(capacity: Self.commandCapacity))
-        snapshots = Mutex(SnapshotRing(capacity: snapshotCapacity, channels: channels, voicesPerSlot: voicesPerSlot))
+        let capacity = initialCapacity
+            ?? Self.historyCapacity(latency: 0, sampleRate: sampleRate, sliceFrames: sliceFrames)
+        snapshots = Mutex(SnapshotRing(capacity: capacity, channels: channels, voicesPerSlot: voicesPerSlot))
+    }
+
+    var historyCapacity: Int { snapshots.withLock { $0.capacity } }
+
+    /// Set the latency the output reports and/or a user adjustment (which
+    /// may be negative). Updates lookups and resizes the shared ring to
+    /// fit. Never called from the render thread: it may allocate.
+    func setLatency(reported: Double? = nil, adjustment: Double? = nil) {
+        let total = latency.withLock { l -> Double in
+            if let reported { l.reported = max(0, reported) }
+            if let adjustment { l.adjustment = adjustment }
+            return max(0, l.reported + l.adjustment)
+        }
+        latencyTicks.store(HostClock.ticks(seconds: total), ordering: .relaxed)
+
+        let wanted = Self.historyCapacity(latency: total, sampleRate: sampleRate, sliceFrames: sliceFrames)
+        guard wanted != historyCapacity else { return }
+        // Allocate outside the lock; the render thread only try-locks, so
+        // holding the lock for the copy just defers its publish.
+        var fresh: SnapshotRing? = SnapshotRing(capacity: wanted, channels: channels, voicesPerSlot: voicesPerSlot)
+        snapshots.withLock { ring in
+            var replacement = fresh.take()!
+            ring.copyAll(into: &replacement)
+            ring = replacement
+        }
     }
 
     func send(_ command: Command) {

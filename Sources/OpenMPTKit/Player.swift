@@ -39,24 +39,17 @@ public final class Player: Sendable {
     ///   - backgroundVoices: How many active NNA background voices to
     ///     capture per snapshot, on top of one voice per pattern channel.
     ///     Pass `nil` to disable voice capture entirely.
-    ///   - history: How far back `state(at…)` can look. Must cover the
-    ///     output's presentation latency plus how far in the past you query
-    ///     (a display link's target time is in the future, so usually
-    ///     latency alone). Queries older than this return the oldest
-    ///     snapshot kept.
     public convenience init(
         url: URL,
         sampleRate: Int = 48_000,
         sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64,
-        history: Duration = .milliseconds(150)
+        backgroundVoices: Int? = 64
     ) throws {
         try self.init(
             data: try Data(contentsOf: url),
             sampleRate: sampleRate,
             sliceFrames: sliceFrames,
-            backgroundVoices: backgroundVoices,
-            history: history
+            backgroundVoices: backgroundVoices
         )
     }
 
@@ -64,21 +57,19 @@ public final class Player: Sendable {
         data: Data,
         sampleRate: Int = 48_000,
         sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64,
-        history: Duration = .milliseconds(150)
+        backgroundVoices: Int? = 64
     ) throws {
         info = try ModuleInfo(data: data)
         self.sampleRate = sampleRate
         let renderer = Renderer(module: try Module(data: data), sampleRate: sampleRate)
-        let capacity = PlayerShared.historyCapacity(
-            history: history, sampleRate: sampleRate, sliceFrames: sliceFrames)
         let voicesPerSlot = backgroundVoices.map {
             min(renderer.numChannels + max(0, $0), renderer.module.maxVoices)
         } ?? 0
         let shared = PlayerShared(
             channels: renderer.numChannels,
-            snapshotCapacity: capacity,
-            voicesPerSlot: voicesPerSlot
+            voicesPerSlot: voicesPerSlot,
+            sampleRate: sampleRate,
+            sliceFrames: sliceFrames
         )
         self.shared = shared
         core = CoreBox(RealtimeCore(
@@ -135,9 +126,17 @@ public final class Player: Sendable {
         setPresentationLatency(engine.outputNode.presentationLatency)
     }
 
-    /// Time from render to audible output, in seconds.
+    /// Time from render to audible output, in seconds, as the output
+    /// reports it. The snapshot history is resized to cover it.
     public func setPresentationLatency(_ seconds: TimeInterval) {
-        shared.latencyTicks.store(HostClock.ticks(seconds: seconds), ordering: .relaxed)
+        shared.setLatency(reported: seconds)
+    }
+
+    /// A user calibration added to the reported latency, in seconds
+    /// (negative values allowed). Reported latencies, especially over
+    /// Bluetooth, can be off; expose this as an A/V sync setting.
+    public func setLatencyAdjustment(_ seconds: TimeInterval) {
+        shared.setLatency(adjustment: seconds)
     }
 
     // MARK: - Control

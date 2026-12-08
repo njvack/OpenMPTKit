@@ -64,7 +64,7 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 
 @Test func snapshotsCarryVoices() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
-    let shared = PlayerShared(channels: 4, snapshotCapacity: 64, voicesPerSlot: 8)
+    let shared = PlayerShared(channels: 4, voicesPerSlot: 8, sampleRate: 48_000, sliceFrames: 256)
     let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256)
     var l = [Float](repeating: 0, count: 1024)
     var r = l
@@ -80,7 +80,7 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 
 @Test func voiceCaptureCanBeDisabled() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
-    let shared = PlayerShared(channels: 4, snapshotCapacity: 64, voicesPerSlot: 0)
+    let shared = PlayerShared(channels: 4, voicesPerSlot: 0, sampleRate: 48_000, sliceFrames: 256)
     let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256)
     var l = [Float](repeating: 0, count: 512)
     var r = l

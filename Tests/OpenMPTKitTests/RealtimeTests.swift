@@ -17,7 +17,8 @@ private struct Harness {
 
     init(sliceFrames: Int = 256, bufferFrames: Int = 1024) throws {
         let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
-        shared = PlayerShared(channels: renderer.numChannels, snapshotCapacity: 256, voicesPerSlot: renderer.numChannels + 16)
+        shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: renderer.numChannels + 16,
+                              sampleRate: 48_000, sliceFrames: sliceFrames, initialCapacity: 256)
         core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames)
         left = Array(repeating: 0, count: bufferFrames)
         right = Array(repeating: 0, count: bufferFrames)
@@ -174,28 +175,19 @@ private final class Clock: @unchecked Sendable {
     #expect(remaining == 0)
 }
 
-@Test func historyCapacityCoversRequestedHistory() {
-    // 150 ms at 48 kHz in 256-frame slices = 29 slices, plus 16 for one
-    // 4096-frame callback.
-    #expect(PlayerShared.historyCapacity(history: .milliseconds(150), sampleRate: 48_000, sliceFrames: 256) == 45)
-    #expect(PlayerShared.historyCapacity(history: .zero, sampleRate: 48_000, sliceFrames: 256) == 16)
-    #expect(PlayerShared.historyCapacity(history: .seconds(1), sampleRate: 44_100, sliceFrames: 128) == 345 + 32)
+@Test func historyCapacityFollowsLatency() {
+    // 0 latency: one 4096-frame callback (16 slices) + 2 pad.
+    #expect(PlayerShared.historyCapacity(latency: 0, sampleRate: 48_000, sliceFrames: 256) == 18)
+    // 200 ms (Bluetooth-ish) at 48 kHz in 256-frame slices = 38 slices.
+    #expect(PlayerShared.historyCapacity(latency: 0.2, sampleRate: 48_000, sliceFrames: 256) == 38 + 16 + 2)
     #expect(PlayerShared.stagingCapacity(sliceFrames: 256) == 32)
 }
 
-@Test func lookupWithinHistoryWindowIsExact() throws {
-    // A 45-slot ring (150 ms) must still resolve a 100 ms latency exactly
-    // after lots of playback.
-    let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
-    let capacity = PlayerShared.historyCapacity(history: .milliseconds(150), sampleRate: 48_000, sliceFrames: 256)
-    let shared = PlayerShared(channels: 4, snapshotCapacity: capacity, voicesPerSlot: 4)
-    let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256,
-                            stagingCapacity: PlayerShared.stagingCapacity(sliceFrames: 256))
-    let tpf = 1e9 / 48_000.0
-    var t: UInt64 = 1_000_000_000
+private func renderFor(_ core: RealtimeCore, callbacks: Int, start: UInt64, tpf: Double) -> UInt64 {
+    var t = start
     var l = [Float](repeating: 0, count: 1024)
     var r = l
-    for _ in 0..<200 {  // ~4.3 s
+    for _ in 0..<callbacks {
         l.withUnsafeMutableBufferPointer { lp in
             r.withUnsafeMutableBufferPointer { rp in
                 core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 1024, hostTime: t, ticksPerFrame: tpf)
@@ -203,8 +195,37 @@ private final class Clock: @unchecked Sendable {
         }
         t += UInt64(1024 * tpf)
     }
-    shared.latencyTicks.store(100_000_000, ordering: .relaxed)
+    return t
+}
+
+@Test func settingLatencyResizesHistoryAndKeepsSnapshots() throws {
+    let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
+    let shared = PlayerShared(channels: 4, voicesPerSlot: 4, sampleRate: 48_000, sliceFrames: 256)
+    let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256,
+                            stagingCapacity: PlayerShared.stagingCapacity(sliceFrames: 256))
+    let tpf = 1e9 / 48_000.0
+    #expect(shared.historyCapacity == 18)
+
+    var t = renderFor(core, callbacks: 20, start: 1_000_000_000, tpf: tpf)
+    let before = shared.state(atHostTime: t)
+
+    shared.setLatency(reported: 0.2)  // e.g. AirPods
+    #expect(shared.historyCapacity == 56)
+    // Existing snapshots survive the resize.
+    let after = shared.state(atHostTime: t + 200_000_000)
+    #expect(after.positionSeconds == before.positionSeconds)
+
+    // After enough playback, a 200 ms lookback resolves within one slice.
+    t = renderFor(core, callbacks: 200, start: t, tpf: tpf)
     let s = shared.state(atHostTime: t)
-    #expect(s.hostTime <= t)
-    #expect(t - s.hostTime < UInt64(256 * tpf) + 1)  // within one slice of "now"
+    #expect(s.hostTime <= t && t - s.hostTime < UInt64(256 * tpf) + 1)
+
+    // A negative user adjustment lowers the total and shrinks the ring.
+    shared.setLatency(adjustment: -0.15)
+    #expect(shared.historyCapacity == PlayerShared.historyCapacity(latency: 0.05, sampleRate: 48_000, sliceFrames: 256))
+    #expect(shared.latencyTicks.load(ordering: .relaxed) == HostClock.ticks(seconds: 0.05))
+
+    // Total latency never goes below zero.
+    shared.setLatency(adjustment: -1)
+    #expect(shared.latencyTicks.load(ordering: .relaxed) == 0)
 }
