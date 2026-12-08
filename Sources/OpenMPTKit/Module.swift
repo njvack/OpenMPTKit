@@ -202,6 +202,30 @@ public final class Module {
     public func channelVULeft(_ channel: Int) -> Float { openmpt_module_get_current_channel_vu_left(handle, Int32(channel)) }
     public func channelVURight(_ channel: Int) -> Float { openmpt_module_get_current_channel_vu_right(handle, Int32(channel)) }
 
+    // MARK: - Voice state (OpenMPTKit patch)
+
+    /// Maximum number of mixer voices (pattern channels plus background).
+    public var maxVoices: Int { Int(openmpt_module_get_max_voices(handle)) }
+
+    /// How to interpret `VoiceState.period` for this module.
+    public var pitchMode: PitchMode {
+        PitchMode(rawValue: Int(openmpt_module_get_pitch_mode(handle))) ?? .amigaPeriods
+    }
+
+    /// Copy the voice state at the end of the last render into `buffer`
+    /// without allocating. Returns the number of entries written.
+    public func voiceStates(into buffer: UnsafeMutableBufferPointer<openmpt_voice_state>) -> Int {
+        guard let base = buffer.baseAddress, !buffer.isEmpty else { return 0 }
+        return Int(openmpt_module_get_voice_states(handle, base, Int32(clamping: buffer.count)))
+    }
+
+    /// Voice state at the end of the last render.
+    public var voices: [VoiceState] {
+        var raw = [openmpt_voice_state](repeating: openmpt_voice_state(), count: numChannels + 64)
+        let n = raw.withUnsafeMutableBufferPointer { voiceStates(into: $0) }
+        return raw.prefix(n).map(VoiceState.init)
+    }
+
     // MARK: - Playback
 
     /// Total duration of the (currently selected sub-)song in seconds.

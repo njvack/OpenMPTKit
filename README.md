@@ -47,6 +47,14 @@ directory and a handful of unrelated tool files are excluded via
 - `patches/01-pluginmanager-dmo-guard.patch` — wraps the DMO plugin table
   entries in `PluginManager.cpp` with `#if defined(MPT_WITH_DMO)` so the
   table doesn't reference factory functions that aren't built on macOS.
+- `patches/02-voice-state.patch` — adds `libopenmpt_voice_state.h`:
+  `openmpt_module_get_voice_states()` copies each mixer voice
+  (`CSoundFile::m_PlayState.Chn[]`) into a flat struct, plus
+  `openmpt_module_get_pitch_mode()` and `openmpt_module_get_max_voices()`.
+  The implementation is a new file, `libopenmpt_voice_state.cpp`; existing
+  upstream files only gain declarations (`libopenmpt_impl.hpp`) and three C
+  wrappers (`libopenmpt_c.cpp`). Nothing under `soundlib/` changes, so it
+  should survive upstream updates with at most a rebase of those two hunks.
 
 ## Building
 
@@ -115,6 +123,22 @@ drawPattern(order: s.order, row: s.row, vu: s.channelVU)
 for await case let .row(order, pattern, row) in player.events() { … }
 ```
 
+### Voice state
+
+Each `PlaybackState` carries `voices: [VoiceState]`: one per pattern
+channel, in order, then any active NNA background voices (whose `channel`
+is the pattern channel that spawned them). Fields are format-neutral:
+sample and instrument, `position` / `increment` in sample frames,
+`frequency` in Hz, loop points, volumes, panning, envelope positions and
+flags (loop, ping-pong, sustain, backwards, OPL, key-off, ...). `period` is
+the raw tracker period; read it via `ModuleInfo.pitchMode` (`.amigaPeriods`
+for MOD/S3M-style files, `.linearPeriods`, `.frequencies`). For an
+Amiga-style view, `3_546_895 / frequency` gives the PAL Paula period for any
+format.
+
+Capture costs one small copy per slice. Limit or disable it with
+`Player(url:backgroundVoices:)` (`nil` turns it off).
+
 ### Module info
 
 ```swift
@@ -156,11 +180,8 @@ interrupt.
 
 ## Caveats
 
-- libopenmpt's C API does not expose per-channel synthesis state (current
-  period, sample position, envelope phase, etc.) beyond VU meters. If
-  visualization-grade introspection is needed, the plan in
-  `VENDORED_LIBOPENMPT_IDEAS.md` ("Patching for synthesis-state inspection")
-  describes the small fork required.
+- Voice state comes from `patches/02-voice-state.patch`, not upstream
+  libopenmpt. Sample *data* (waveforms) is not exposed yet.
 - Per-tracker quirk selection is auto-detected from the file and cannot be
   overridden — which is almost always what you want.
 - macOS 15+ / Swift 6.0+ only (matches the rest of SwiftMod).

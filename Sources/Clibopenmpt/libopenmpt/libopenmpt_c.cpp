@@ -16,6 +16,7 @@
 #include "libopenmpt_internal.h"
 #include "libopenmpt.h"
 #include "libopenmpt_ext.h"
+#include "libopenmpt_voice_state.h"
 
 #include "libopenmpt_impl.hpp"
 #include "libopenmpt_ext_impl.hpp"
@@ -1082,6 +1083,33 @@ float openmpt_module_get_current_channel_vu_right( openmpt_module * mod, int32_t
 		openmpt::report_exception( __func__, mod );
 	}
 	return 0.0;
+}
+int32_t openmpt_module_get_max_voices( openmpt_module * mod ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->get_max_voices();
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int32_t openmpt_module_get_pitch_mode( openmpt_module * mod ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->get_pitch_mode();
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->get_voice_states( states, capacity );
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
 }
 float openmpt_module_get_current_channel_vu_rear_left( openmpt_module * mod, int32_t channel ) {
 	try {

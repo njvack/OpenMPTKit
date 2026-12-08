@@ -29,6 +29,9 @@ public struct PlaybackState: Sendable, Hashable {
     public var subsong: Int
     /// One entry per pattern channel.
     public var channelVU: [ChannelVU]
+    /// Mixer voices: one per pattern channel, then active background
+    /// voices. Empty if voice capture is disabled.
+    public var voices: [VoiceState]
     public var isPaused: Bool
     /// The song reached its end (after any requested repeats).
     public var hasEnded: Bool
