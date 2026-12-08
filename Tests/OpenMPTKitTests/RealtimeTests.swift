@@ -3,17 +3,18 @@ import Synchronization
 import Testing
 @testable import OpenMPTKit
 
-// Drives the render-thread core directly with a synthetic nanosecond host
-// clock, so tick splitting, snapshots, latency and events are tested without
+// Drives the render-thread core directly with a synthetic host clock (in
+// HostClock units: mach ticks on Apple, nanoseconds elsewhere), so tick splitting, snapshots, latency and events are tested without
 // an audio device (and on Linux).
 
 private let sampleRate = 48_000
-private let tpf = 1e9 / Double(sampleRate)  // host ticks per frame
+private let tpf = HostClock.ticksPerSecond / Double(sampleRate)  // host ticks per frame
+private func ms(_ m: Double) -> UInt64 { HostClock.ticks(seconds: m / 1000) }
 
 private final class Harness {
     let core: RealtimeCore
     let shared: PlayerShared
-    var hostTime: UInt64 = 1_000_000_000
+    var hostTime: UInt64 = HostClock.ticks(seconds: 1)
     var left: [Float]
     var right: [Float]
 
@@ -104,7 +105,7 @@ private let tickFrames = 960  // MOD default: speed 6, tempo 125 → 20 ms per t
     h.run(seconds: 0.5)
     let t0 = start + UInt64(Double(5 * tickFrames + 10) * tpf)
     let a = h.state(at: t0)
-    let b = h.state(at: t0 + 10_000_000)  // +10 ms, same tick
+    let b = h.state(at: t0 + ms(10))  // +10 ms, same tick
     #expect(a.tick == b.tick)
     #expect(abs((b.positionSeconds - a.positionSeconds) - 0.010) < 0.0005)
     #expect(b.tickProgress > a.tickProgress)
@@ -206,12 +207,12 @@ private let tickFrames = 960  // MOD default: speed 6, tempo 125 → 20 ms per t
     h.run(seconds: 0.2)  // renders .started, row 0 (at ~0 ms) and row 1 (at 120 ms)
 
     // Clock at render time 50 ms + 100 ms latency: only row 0 is audible.
-    clock.now = t0 + 150_000_000
+    clock.now = t0 + ms(150)
     try await Task.sleep(for: .milliseconds(50))
     #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0)])
 
     // Row 1 (rendered at 120 ms) becomes audible at 220 ms.
-    clock.now = t0 + 230_000_000
+    clock.now = t0 + ms(230)
     try await Task.sleep(for: .milliseconds(50))
     #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0), .row(order: 0, pattern: 0, row: 1)])
 }
@@ -226,7 +227,7 @@ private let tickFrames = 960  // MOD default: speed 6, tempo 125 → 20 ms per t
     h.shared.setLatency(reported: 0.2)  // e.g. AirPods
     #expect(h.shared.historyCapacity == PlayerShared.historyCapacity(latency: 0.2, sampleRate: sampleRate))
     // Snapshots survive the resize: looking 200 ms later lands on the same tick.
-    let after = h.state(at: h.hostTime + 200_000_000)
+    let after = h.state(at: h.hostTime + ms(200))
     #expect(after.order == before.order && after.row == before.row && after.tick == before.tick)
 
     // After more playback, the audible state is 200 ms behind the newest.
