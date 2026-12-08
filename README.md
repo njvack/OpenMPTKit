@@ -32,11 +32,15 @@ directory and a handful of unrelated tool files are excluded via
 
 ## Vendored libopenmpt
 
-- Version: **0.8.7** (see `Sources/Clibopenmpt/libopenmpt/libopenmpt_version.h`).
+- Version: see `patches/UPSTREAM` (also `Sources/Clibopenmpt/libopenmpt/libopenmpt_version.h`).
 - License: BSD — see `LICENSE`.
-- The source is a drop of libopenmpt's pre-amalgamated small-source
-  distribution. To update: delete `Sources/Clibopenmpt/` and replace with a
-  fresh tarball, then re-apply the patches under `patches/`.
+- The source is libopenmpt's makefile release tarball
+  (`libopenmpt-VERSION+release.makefile.tar.gz`), unmodified apart from
+  `patches/`. `Sources/Clibopenmpt/swift/` is ours.
+- To update, run `scripts/update-libopenmpt.sh VERSION [SHA256]`. It
+  downloads the tarball, replaces the vendored source (keeping `swift/`),
+  commits the pristine drop, applies `patches/*.patch` in a second commit,
+  then runs `swift build` and `swift test`.
 
 ### Patches
 
