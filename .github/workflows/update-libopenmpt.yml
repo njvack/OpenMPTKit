@@ -1,0 +1,48 @@
+name: Update libopenmpt
+
+# Manually triggered: vendors a libopenmpt release, re-applies patches/,
+# builds and tests, then opens a pull request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: libopenmpt release, e.g. 0.8.10
+        required: true
+      sha256:
+        description: Expected tarball sha256 (optional)
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Vendor, patch, build, test
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          git switch -c "libopenmpt-$VERSION"
+          scripts/update-libopenmpt.sh "$VERSION" $SHA256
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          git push -u origin "libopenmpt-$VERSION"
+          gh pr create --base main --head "libopenmpt-$VERSION" \
+            --title "Update libopenmpt to $VERSION" \
+            --body "Vendored by the Update libopenmpt workflow. See patches/UPSTREAM for the source URL and checksum."

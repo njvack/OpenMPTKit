@@ -46,17 +46,22 @@ directory and a handful of unrelated tool files are excluded via
 
 ## Building
 
-From this directory:
-
 ```
 swift build
 swift test
 ```
 
 First clean build of `Clibopenmpt` takes ~30–90s; incremental builds reuse
-the cached `.o` files. Switching between Debug and Release configurations,
-clearing DerivedData, or bumping `cxxSettings` triggers a full rebuild — see
-the notes in `VENDORED_LIBOPENMPT_IDEAS.md`.
+the cached `.o` files.
+
+The library, `mptinfo` and the tests also build on Linux (Swift 6.2+);
+`mptplay` needs AVFoundation and is only built on Apple platforms. The tests
+generate their own small MOD (`Tests/OpenMPTKitTests/Fixtures.swift`), so a
+fresh clone needs no sample files.
+
+CI (`.github/workflows/ci.yml`) builds and tests on macOS and Linux for every
+push and pull request. The manual **Update libopenmpt** workflow runs
+`scripts/update-libopenmpt.sh` for a given version and opens a pull request.
 
 ## Swift API
 

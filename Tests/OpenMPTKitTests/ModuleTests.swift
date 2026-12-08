@@ -6,17 +6,7 @@ import Testing
 // error propagation, lifetime, Sendable conformance. We trust libopenmpt
 // to parse and render correctly; we do not re-test that here.
 
-private func sampleModURL(_ name: String = "1PAT.MOD") -> URL {
-    // thisFile = .../src/OpenMPTKit/Tests/OpenMPTKitTests/ModuleTests.swift
-    URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()  // OpenMPTKitTests/
-        .deletingLastPathComponent()  // Tests/
-        .deletingLastPathComponent()  // OpenMPTKit/
-        .deletingLastPathComponent()  // src/
-        .deletingLastPathComponent()  // repo root
-        .appendingPathComponent("sample_mods")
-        .appendingPathComponent(name)
-}
+private func sampleModURL() -> URL { Fixtures.modURL }
 
 // MARK: - Error handling
 
@@ -190,4 +180,25 @@ private func sampleModURL(_ name: String = "1PAT.MOD") -> URL {
     let mod = try Module(url: sampleModURL())
     let channels = await Task.detached { mod.numChannels }.value
     #expect(channels == mod.numChannels)
+}
+
+// MARK: - Fixture sanity
+
+@Test func fixtureLoadsAndRendersAudio() throws {
+    let mod = try Module(url: sampleModURL())
+    #expect(mod.title == "OpenMPTKit test")
+    #expect(mod.numChannels == 4)
+    #expect(mod.numOrders == 2)
+    #expect(mod.durationSeconds > 1)
+
+    let frames = 4800
+    var left = [Float](repeating: 0, count: frames)
+    var right = [Float](repeating: 0, count: frames)
+    let produced = left.withUnsafeMutableBufferPointer { l in
+        right.withUnsafeMutableBufferPointer { r in
+            mod.renderStereo(sampleRate: 48_000, frameCount: frames, left: l.baseAddress!, right: r.baseAddress!)
+        }
+    }
+    #expect(produced == frames)
+    #expect(left.contains { abs($0) > 0.01 } || right.contains { abs($0) > 0.01 })
 }

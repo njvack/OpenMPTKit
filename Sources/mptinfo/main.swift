@@ -1,8 +1,12 @@
 import OpenMPTKit
 import Foundation
 
+func printError(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
 guard CommandLine.arguments.count > 1 else {
-    fputs("Usage: mptinfo <file> [file...]\n", stderr)
+    printError("Usage: mptinfo <file> [file...]")
     exit(1)
 }
 
@@ -12,7 +16,7 @@ for path in CommandLine.arguments.dropFirst() {
     do {
         mod = try Module(url: url)
     } catch {
-        fputs("Error loading \(path): \(error.localizedDescription)\n", stderr)
+        printError("Error loading \(path): \(error.localizedDescription)")
         continue
     }
 
