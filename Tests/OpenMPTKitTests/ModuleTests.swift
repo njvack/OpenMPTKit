@@ -173,13 +173,20 @@ private func sampleModURL() -> URL { Fixtures.modURL }
     }
 }
 
-@Test func moduleCrossesConcurrencyBoundary() async throws {
-    // The binding marks Module as @unchecked Sendable so it can be handed
-    // to other tasks/actors. This test would fail to compile if that ever
-    // regressed.
+@Test func moduleInfoCrossesConcurrencyBoundary() async throws {
+    // ModuleInfo is Sendable; Module is not (it is transferred instead).
+    let info = try ModuleInfo(url: sampleModURL())
+    let channels = await Task.detached { info.numChannels }.value
+    #expect(channels == 4)
+    let row = await Task.detached { info.rowFormatted(pattern: 0, row: 0) }.value
+    #expect(row.count == 4)
+}
+
+@Test func moduleTransfersIntoRenderer() throws {
     let mod = try Module(url: sampleModURL())
-    let channels = await Task.detached { mod.numChannels }.value
-    #expect(channels == mod.numChannels)
+    let renderer = Renderer(module: mod, sampleRate: 44_100)
+    #expect(renderer.numChannels == 4)
+    #expect(renderer.state.channelVU.count == 4)
 }
 
 // MARK: - Fixture sanity
