@@ -7,7 +7,6 @@ let package = Package(
     products: [
         .library(name: "OpenMPTKit", targets: ["OpenMPTKit"]),
         .executable(name: "mptinfo", targets: ["mptinfo"]),
-        .executable(name: "mptplay", targets: ["mptplay"]),
     ],
     targets: [
         .target(
@@ -48,7 +47,7 @@ let package = Package(
                 .headerSearchPath("include"),
             ],
             linkerSettings: [
-                .linkedLibrary("c++"),
+                .linkedLibrary("c++", .when(platforms: [.macOS, .iOS, .tvOS, .watchOS, .visionOS])),
             ]
         ),
         .target(
@@ -61,11 +60,6 @@ let package = Package(
             dependencies: ["OpenMPTKit"],
             path: "Sources/mptinfo"
         ),
-        .executableTarget(
-            name: "mptplay",
-            dependencies: ["OpenMPTKit"],
-            path: "Sources/mptplay"
-        ),
         .testTarget(
             name: "OpenMPTKitTests",
             dependencies: ["OpenMPTKit"],
@@ -74,3 +68,16 @@ let package = Package(
     ],
     cxxLanguageStandard: .cxx17
 )
+
+// mptplay uses AVFoundation, so it is only built on Apple platforms. The
+// library, mptinfo and the tests build on Linux too.
+#if canImport(Darwin)
+package.products.append(.executable(name: "mptplay", targets: ["mptplay"]))
+package.targets.append(
+    .executableTarget(
+        name: "mptplay",
+        dependencies: ["OpenMPTKit"],
+        path: "Sources/mptplay"
+    )
+)
+#endif
