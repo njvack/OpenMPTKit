@@ -95,6 +95,9 @@ public:
 	void UpdatePPQ(bool patternTransition) noexcept;
 	double PPQPos() const noexcept;
 
+	// OpenMPTKit: frames left to render in the current tick (see libopenmpt_voice_state.h)
+	constexpr samplecount_t RemainingTickSamples() const noexcept { return m_nBufferCount; }
+
 	constexpr bool AtStartOfTick() const noexcept
 	{
 		return m_nBufferCount == m_nSamplesPerTick;

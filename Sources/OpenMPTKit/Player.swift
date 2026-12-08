@@ -6,23 +6,30 @@ import Synchronization
 /// Real-time playback of a module through `AVAudioEngine`, safe to use from
 /// any thread or actor.
 ///
-/// You own the engine; the player supplies a source node:
+/// Three ways in, one per kind of caller:
+///
+/// - **Audio** pulls from the source node you attach to your engine.
+/// - **UI** polls `state` whenever it draws: it returns what is audible
+///   right now, latency-compensated and extrapolated within the tick.
+/// - **App logic** reads `events`: rows, seeks, pause/resume, end of song,
+///   each delivered when it becomes audible. Nothing is dropped.
 ///
 /// ```swift
 /// let player = try Player(url: songURL)
 /// let engine = AVAudioEngine()
-/// player.attach(to: engine)          // or engine.attach(player.makeSourceNode())
+/// player.attach(to: engine)
 /// try engine.start()
 ///
-/// player.seek(order: 3)
-/// let state = player.state(atMediaTime: link.targetTimestamp)
+/// // UI, e.g. in a TimelineView or display-link tick:
+/// let s = player.state
+///
+/// // App logic:
+/// for await event in player.events { … }
 /// ```
 ///
-/// Control calls are queued and applied at the start of the next render
-/// callback. State is published from the render thread as timestamped
-/// snapshots; `state(at…)` returns the one audible at a given time,
-/// compensating for output latency. Nothing you call ever blocks the audio
-/// thread, and no consumer code runs on it.
+/// Control calls are queued and take effect at the next render callback.
+/// Nothing you call ever blocks the audio thread, and no consumer code runs
+/// on it.
 public final class Player: Sendable {
     /// Thread-safe metadata and pattern data for the loaded module.
     public let info: ModuleInfo
@@ -30,50 +37,36 @@ public final class Player: Sendable {
     private let shared: PlayerShared
     private let core: CoreBox
     private let nodeVended = Atomic<Bool>(false)
+    private let pump: Task<Void, Never>
 
     /// - Parameters:
     ///   - sampleRate: Rate libopenmpt renders at. The engine converts if
     ///     the output runs at a different rate.
-    ///   - sliceFrames: Granularity of state snapshots. Smaller values give
-    ///     finer-grained visuals at slightly higher CPU cost.
     ///   - backgroundVoices: How many active NNA background voices to
-    ///     capture per snapshot, on top of one voice per pattern channel.
-    ///     Pass `nil` to disable voice capture entirely.
-    public convenience init(
-        url: URL,
-        sampleRate: Int = 48_000,
-        sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64
-    ) throws {
-        try self.init(
-            data: try Data(contentsOf: url),
-            sampleRate: sampleRate,
-            sliceFrames: sliceFrames,
-            backgroundVoices: backgroundVoices
-        )
+    ///     capture per tick, on top of one voice per pattern channel. Pass
+    ///     `nil` to disable voice capture entirely.
+    public convenience init(url: URL, sampleRate: Int = 48_000, backgroundVoices: Int? = 64) throws {
+        try self.init(data: try Data(contentsOf: url), sampleRate: sampleRate, backgroundVoices: backgroundVoices)
     }
 
-    public init(
-        data: Data,
-        sampleRate: Int = 48_000,
-        sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64
-    ) throws {
+    public init(data: Data, sampleRate: Int = 48_000, backgroundVoices: Int? = 64) throws {
         info = try ModuleInfo(data: data)
         self.sampleRate = sampleRate
         let renderer = Renderer(module: try Module(data: data), sampleRate: sampleRate)
-        // Keep ~1 s of history so latency compensation always finds a match.
-        let capacity = max(64, sampleRate / sliceFrames + 16)
         let voicesPerSlot = backgroundVoices.map {
             min(renderer.numChannels + max(0, $0), renderer.module.maxVoices)
         } ?? 0
-        let shared = PlayerShared(
-            channels: renderer.numChannels,
-            snapshotCapacity: capacity,
-            voicesPerSlot: voicesPerSlot
-        )
+        let shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: voicesPerSlot, sampleRate: sampleRate)
         self.shared = shared
-        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames))
+        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared))
+        pump = Task.detached(priority: .userInitiated) { [shared] in
+            await shared.runEventPump(now: HostClock.now)
+        }
+    }
+
+    deinit {
+        pump.cancel()
+        shared.finishSubscribers()
     }
 
     // MARK: - Audio graph
@@ -116,15 +109,26 @@ public final class Player: Sendable {
         return node
     }
 
+    // MARK: - Latency
+
     /// Re-read the output latency, e.g. after the output device changes
     /// (`AVAudioEngineConfigurationChange`).
     public func updatePresentationLatency(from engine: AVAudioEngine) {
         setPresentationLatency(engine.outputNode.presentationLatency)
     }
 
-    /// Time from render to audible output, in seconds.
+    /// Time from render to audible output, in seconds, as the output
+    /// reports it. State and event timing use it, and the tick history is
+    /// resized to cover it.
     public func setPresentationLatency(_ seconds: TimeInterval) {
-        shared.latencyTicks.store(HostClock.ticks(seconds: seconds), ordering: .relaxed)
+        shared.setLatency(reported: seconds)
+    }
+
+    /// A user calibration added to the reported latency, in seconds
+    /// (negative values allowed). Reported latencies, especially over
+    /// Bluetooth, can be off; expose this as an A/V sync setting.
+    public func setLatencyAdjustment(_ seconds: TimeInterval) {
+        shared.setLatency(adjustment: seconds)
     }
 
     // MARK: - Control
@@ -138,31 +142,23 @@ public final class Player: Sendable {
     public func setRenderParameter(_ parameter: Module.RenderParameter) { shared.send(.renderParameter(parameter)) }
     public func setControl(_ control: Module.Control) { shared.send(.control(control)) }
     public func pause() { shared.send(.paused(true)) }
+    /// Resume after `pause()`, or start again after `stop()`.
     public func resume() { shared.send(.paused(false)) }
+    /// Pause and rewind to the start.
+    public func stop() { shared.send(.stop) }
 
-    // MARK: - State
+    // MARK: - State and events
 
-    /// The state audible now.
+    /// What is audible right now: latency-compensated, with the playhead and
+    /// voice positions extrapolated within the current tick. Cheap enough to
+    /// call every display frame; don't call it when nothing is on screen.
     public var state: PlaybackState { shared.state(atHostTime: HostClock.now()) }
 
-    /// The state audible at a host time (`mach_absolute_time` units, e.g.
-    /// `AudioTimeStamp.mHostTime`).
-    public func state(atHostTime hostTime: UInt64) -> PlaybackState {
-        shared.state(atHostTime: hostTime)
-    }
-
-    /// The state audible at a media time in seconds (`CACurrentMediaTime`
-    /// units, e.g. `CADisplayLink.targetTimestamp`).
-    public func state(atMediaTime seconds: Double) -> PlaybackState {
-        shared.state(atHostTime: HostClock.ticks(seconds: seconds))
-    }
-
-    /// Row changes and end of song, as they become audible. Delivered from
-    /// a background task polling at `pollInterval`, never from the audio
-    /// thread.
-    public func events(pollInterval: Duration = .milliseconds(5)) -> AsyncStream<PlaybackEvent> {
-        shared.events(pollInterval: pollInterval, now: HostClock.now)
-    }
+    /// Events for app logic, in order, each delivered when it becomes
+    /// audible. Each access returns a new stream; every stream receives
+    /// every event from the time it was created. Streams buffer without
+    /// limit, so nothing is dropped if you're slow to read.
+    public var events: AsyncStream<PlaybackEvent> { shared.subscribe() }
 }
 
 /// Carries the render-thread core into the render block. Only the render

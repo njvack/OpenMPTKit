@@ -74,6 +74,26 @@ typedef struct openmpt_voice_state {
 	float vu_right;
 } openmpt_voice_state;
 
+typedef struct openmpt_tick_state {
+	int32_t frames_until_tick_end; /* frames left in the current tick; 0 = the next render starts a new tick */
+	int32_t frames_per_tick;       /* length of the current tick in frames */
+	int32_t tick;                  /* tick within the current row, 0-based */
+	int32_t ticks_per_row;         /* ticks on the current row, including fine and row pattern delays */
+	int32_t fading;                /* 1 while rendering the fade-out after the song ended (not a real tick) */
+} openmpt_tick_state;
+
+/*! Get where rendering is within the current tick.
+ *
+ * libopenmpt advances the song one tick at a time and never mixes across a
+ * tick boundary within one chunk. Rendering exactly `frames_until_tick_end`
+ * frames therefore stops on a tick boundary, and the next render call
+ * processes the following tick first. Splitting render calls this way does
+ * not change the audio.
+ *
+ * \return 1 on success, 0 on failure.
+ */
+LIBOPENMPT_API int openmpt_module_get_tick_state( openmpt_module * mod, openmpt_tick_state * state );
+
 /*! Maximum number of voice slots (pattern channels plus NNA background voices). */
 LIBOPENMPT_API int32_t openmpt_module_get_max_voices( openmpt_module * mod );
 

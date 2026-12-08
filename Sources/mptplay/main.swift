@@ -38,14 +38,15 @@ do {
 
 // Rows arrive as they become audible; pattern text comes from ModuleInfo,
 // which is safe to read from any thread.
-for await event in player.events() {
+for await event in player.events {
     switch event {
     case let .row(order, pattern, row):
         let cells = info.rowFormatted(pattern: pattern, row: row).joined(separator: " ")
         print(String(format: "%02d/%02d:%03d  ", order, pattern, row) + cells)
     case .ended:
-        try? await Task.sleep(for: .milliseconds(200))
         engine.stop()
         exit(0)
+    default:
+        break
     }
 }

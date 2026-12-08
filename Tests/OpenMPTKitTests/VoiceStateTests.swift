@@ -64,8 +64,8 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 
 @Test func snapshotsCarryVoices() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
-    let shared = PlayerShared(channels: 4, snapshotCapacity: 64, voicesPerSlot: 8)
-    let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256)
+    let shared = PlayerShared(channels: 4, voicesPerSlot: 8, sampleRate: 48_000)
+    let core = RealtimeCore(renderer: renderer, shared: shared)
     var l = [Float](repeating: 0, count: 1024)
     var r = l
     l.withUnsafeMutableBufferPointer { lp in
@@ -80,8 +80,8 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 
 @Test func voiceCaptureCanBeDisabled() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
-    let shared = PlayerShared(channels: 4, snapshotCapacity: 64, voicesPerSlot: 0)
-    let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256)
+    let shared = PlayerShared(channels: 4, voicesPerSlot: 0, sampleRate: 48_000)
+    let core = RealtimeCore(renderer: renderer, shared: shared)
     var l = [Float](repeating: 0, count: 512)
     var r = l
     l.withUnsafeMutableBufferPointer { lp in
@@ -90,4 +90,25 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
         }
     }
     #expect(shared.state(atHostTime: 10_000).voices.isEmpty)
+}
+
+@Test func loopedVoiceExtrapolationWraps() throws {
+    var raw = openmpt_voice_state()
+    raw.flags = OPENMPT_VOICE_ACTIVE | OPENMPT_VOICE_LOOP
+    raw.position = 30
+    raw.increment = 0.5
+    raw.loop_start = 0
+    raw.loop_end = 32
+    raw.length = 32
+    let v = VoiceState(raw).advanced(byFrames: 10)  // +5 → 35 → wraps to 3
+    #expect(abs(v.position - 3) < 1e-9)
+
+    raw.flags |= OPENMPT_VOICE_PINGPONG_LOOP
+    let p = VoiceState(raw).advanced(byFrames: 10)  // 30 + 5 → bounces off 32 → 29, backwards
+    #expect(abs(p.position - 29) < 1e-9)
+    #expect(p.flags.contains(.backwards))
+
+    raw.flags = OPENMPT_VOICE_ACTIVE  // one-shot: clamps at the end
+    let o = VoiceState(raw).advanced(byFrames: 10)
+    #expect(o.position == 32)
 }

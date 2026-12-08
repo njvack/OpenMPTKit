@@ -57,6 +57,7 @@ struct DithersWrapperOpenMPT;
 } // namespace OpenMPT
 
 struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
+struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
 
 namespace openmpt {
 
@@ -242,6 +243,7 @@ public:
 	float get_current_channel_vu_rear_right( std::int32_t channel ) const;
 	// OpenMPTKit voice-state extension, see libopenmpt_voice_state.cpp
 	std::int32_t get_max_voices() const;
+	void get_tick_state( ::openmpt_tick_state & state ) const;
 	std::int32_t get_pitch_mode() const;
 	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
 	std::int32_t get_num_subsongs() const;
