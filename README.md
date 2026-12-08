@@ -183,4 +183,4 @@ interrupt.
   libopenmpt. Sample *data* (waveforms) is not exposed yet.
 - Per-tracker quirk selection is auto-detected from the file and cannot be
   overridden — which is almost always what you want.
-- macOS 15+ / Swift 6.0+ only (matches the rest of SwiftMod).
+- macOS 27+ / iOS 27+, Swift 6.4+ toolchain, Swift 6 language mode.
