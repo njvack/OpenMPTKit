@@ -13,14 +13,22 @@ public enum OpenMPTError: Error, LocalizedError {
 
 /// A loaded tracker module. Wraps an `openmpt_module *` and owns its lifetime.
 ///
-/// `Sendable` so it can be handed off to an audio render thread, but libopenmpt
-/// objects are not thread-safe: callers must ensure no two threads use the same
-/// instance at the same time. Load a second instance if two threads need one.
-public final class Module: @unchecked Sendable {
-    private let handle: OpaquePointer
+/// `Module` is the low-level, single-owner binding. libopenmpt objects are
+/// not thread-safe, so `Module` is deliberately **not** `Sendable`: the
+/// compiler keeps each instance confined to one isolation domain. To hand a
+/// module to another thread, transfer it (e.g. into a `Renderer`, which
+/// takes it as `sending`).
+///
+/// Most apps should use `Player` (real-time playback) and `ModuleInfo`
+/// (thread-safe metadata and pattern data) instead.
+public final class Module {
+    let handle: OpaquePointer
 
-    public init(url: URL) throws {
-        let data = try Data(contentsOf: url)
+    public convenience init(url: URL) throws {
+        try self.init(data: try Data(contentsOf: url))
+    }
+
+    public init(data: Data) throws {
         var errorCode: Int32 = OPENMPT_ERROR_OK
         var errorMessage: UnsafePointer<CChar>? = nil
 
@@ -37,6 +45,7 @@ public final class Module: @unchecked Sendable {
         if let msg = errorMessage {
             let description = String(cString: msg)
             openmpt_free_string(msg)
+            if let ptr { openmpt_module_destroy(ptr) }
             throw OpenMPTError.loadFailed(description)
         }
         guard let ptr else {
@@ -177,11 +186,9 @@ public final class Module: @unchecked Sendable {
 
     // MARK: - Current playback state
     //
-    // These accessors read libopenmpt's internal state directly. They are
-    // cheap but NOT thread-safe: like every other method here, they must not
-    // run concurrently with `renderStereo` on another thread. A GUI should
-    // have the render thread publish these values (e.g. via an atomic)
-    // rather than polling the rendering module directly.
+    // These read libopenmpt's internal state directly. A UI should not poll
+    // the rendering module; use `Player.state` instead, which publishes
+    // snapshots from the render thread.
 
     public var currentOrder: Int { Int(openmpt_module_get_current_order(handle)) }
     public var currentPattern: Int { Int(openmpt_module_get_current_pattern(handle)) }
@@ -217,6 +224,79 @@ public final class Module: @unchecked Sendable {
     /// `0` = play once (default), `-1` = loop forever.
     public func setRepeatCount(_ count: Int32) {
         _ = openmpt_module_set_repeat_count(handle, count)
+    }
+
+    /// Seek to the start of `row` in the pattern at `order`. Returns the
+    /// resulting position in seconds.
+    @discardableResult
+    public func seek(order: Int, row: Int) -> Double {
+        openmpt_module_set_position_order_row(handle, Int32(order), Int32(row))
+    }
+
+    /// Select a subsong. `-1` plays all subsongs consecutively.
+    public func selectSubsong(_ subsong: Int) {
+        _ = openmpt_module_select_subsong(handle, Int32(subsong))
+    }
+
+    public var selectedSubsong: Int { Int(openmpt_module_get_selected_subsong(handle)) }
+
+    /// Mixer settings that can be changed at any time.
+    public enum RenderParameter: Sendable, Hashable {
+        /// Master gain in millibels (default 0).
+        case masterGain(millibel: Int32)
+        /// Stereo separation in percent, 0...200 (default 100).
+        case stereoSeparation(percent: Int32)
+        /// Interpolation filter taps: 0 = default, 1 = none, 2 = linear,
+        /// 4 = cubic, 8 = windowed sinc.
+        case interpolationFilterLength(Int32)
+        /// Volume ramping strength: -1 = default, 0 = off, up to 10.
+        case volumeRamping(Int32)
+    }
+
+    public func setRenderParameter(_ parameter: RenderParameter) {
+        let (param, value): (Int32, Int32) = switch parameter {
+        case .masterGain(let v): (OPENMPT_MODULE_RENDER_MASTERGAIN_MILLIBEL, v)
+        case .stereoSeparation(let v): (OPENMPT_MODULE_RENDER_STEREOSEPARATION_PERCENT, v)
+        case .interpolationFilterLength(let v): (OPENMPT_MODULE_RENDER_INTERPOLATIONFILTER_LENGTH, v)
+        case .volumeRamping(let v): (OPENMPT_MODULE_RENDER_VOLUMERAMPING_STRENGTH, v)
+        }
+        _ = openmpt_module_set_render_param(handle, param, value)
+    }
+
+    /// Playback controls exposed through libopenmpt's `ctl` interface. Keys
+    /// are static strings so applying them never allocates, which keeps
+    /// them safe to use from a real-time thread.
+    public enum Control: Sendable, Hashable {
+        /// Emulate the Amiga's Paula resampler for Amiga modules
+        /// (`render.resampler.emulate_amiga`).
+        case emulateAmiga(Bool)
+        /// Tempo multiplier, e.g. 1.0 = normal (`play.tempo_factor`).
+        case tempoFactor(Double)
+        /// Pitch multiplier, e.g. 1.0 = normal (`play.pitch_factor`).
+        case pitchFactor(Double)
+    }
+
+    public func setControl(_ control: Control) {
+        switch control {
+        case .emulateAmiga(let on):
+            Self.withKey("render.resampler.emulate_amiga") {
+                _ = openmpt_module_ctl_set_boolean(handle, $0, on ? 1 : 0)
+            }
+        case .tempoFactor(let f):
+            Self.withKey("play.tempo_factor") {
+                _ = openmpt_module_ctl_set_floatingpoint(handle, $0, f)
+            }
+        case .pitchFactor(let f):
+            Self.withKey("play.pitch_factor") {
+                _ = openmpt_module_ctl_set_floatingpoint(handle, $0, f)
+            }
+        }
+    }
+
+    private static func withKey(_ key: StaticString, _ body: (UnsafePointer<CChar>) -> Void) {
+        key.withUTF8Buffer { buf in
+            buf.baseAddress!.withMemoryRebound(to: CChar.self, capacity: buf.count + 1) { body($0) }
+        }
     }
 
     /// Render `frameCount` stereo frames of float audio into the supplied

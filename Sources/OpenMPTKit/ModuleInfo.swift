@@ -1,0 +1,102 @@
+import Foundation
+import Synchronization
+
+/// Thread-safe, read-only view of a module's static content: metadata,
+/// names, order list and pattern data.
+///
+/// `ModuleInfo` owns its own libopenmpt instance, separate from the one
+/// that renders audio, so reading pattern data never races with playback.
+/// Scalar metadata is captured at load; pattern queries go through a lock
+/// that is only ever taken by non-real-time callers.
+public final class ModuleInfo: Sendable {
+    public let title: String
+    public let artist: String
+    /// Short format identifier, e.g. "mod", "xm", "it".
+    public let type: String
+    public let typeLong: String
+    public let tracker: String
+    public let date: String
+    public let message: String
+
+    public let numChannels: Int
+    public let numSubsongs: Int
+    public let sampleNames: [String]
+    public let instrumentNames: [String]
+    public let subsongNames: [String]
+    /// Pattern index for each order. Negative or out-of-range values are
+    /// separator / end-of-song markers.
+    public let orders: [Int]
+    public let numPatterns: Int
+    /// Duration of the default subsong, in seconds.
+    public let durationSeconds: Double
+
+    private let module: Mutex<Module>
+
+    public convenience init(url: URL) throws {
+        try self.init(data: try Data(contentsOf: url))
+    }
+
+    public convenience init(data: Data) throws {
+        self.init(module: try Module(data: data))
+    }
+
+    init(module: sending Module) {
+        title = module.title
+        artist = module.artist
+        type = module.type
+        typeLong = module.typeLong
+        tracker = module.tracker
+        date = module.date
+        message = module.message
+        numChannels = module.numChannels
+        numSubsongs = module.numSubsongs
+        sampleNames = module.sampleNames
+        instrumentNames = module.instrumentNames
+        subsongNames = module.subsongNames
+        orders = (0..<module.numOrders).map { module.patternForOrder($0) }
+        numPatterns = module.numPatterns
+        durationSeconds = module.durationSeconds
+        self.module = Mutex(module)
+    }
+
+    // MARK: - Pattern data
+
+    public func rowsInPattern(_ pattern: Int) -> Int {
+        module.withLock { $0.rowsInPattern(pattern) }
+    }
+
+    public func rowsPerBeat(in pattern: Int) -> Int {
+        module.withLock { $0.rowsPerBeat(in: pattern) }
+    }
+
+    public func rowsPerMeasure(in pattern: Int) -> Int {
+        module.withLock { $0.rowsPerMeasure(in: pattern) }
+    }
+
+    public func patternName(_ pattern: Int) -> String {
+        module.withLock { $0.patternName(pattern) }
+    }
+
+    public func cellRaw(pattern: Int, row: Int, channel: Int, field: Module.CellField) -> UInt8 {
+        module.withLock { $0.cellRaw(pattern: pattern, row: row, channel: channel, field: field) }
+    }
+
+    public func cellFormatted(pattern: Int, row: Int, channel: Int, field: Module.CellField) -> String {
+        module.withLock { $0.cellFormatted(pattern: pattern, row: row, channel: channel, field: field) }
+    }
+
+    public func cellFormatted(pattern: Int, row: Int, channel: Int, width: Int = 0, pad: Bool = true) -> String {
+        module.withLock { $0.cellFormatted(pattern: pattern, row: row, channel: channel, width: width, pad: pad) }
+    }
+
+    public func cellHighlight(pattern: Int, row: Int, channel: Int, width: Int = 0, pad: Bool = true) -> String {
+        module.withLock { $0.cellHighlight(pattern: pattern, row: row, channel: channel, width: width, pad: pad) }
+    }
+
+    /// One formatted row across all channels, taking the lock once.
+    public func rowFormatted(pattern: Int, row: Int, width: Int = 0, pad: Bool = true) -> [String] {
+        module.withLock { m in
+            (0..<numChannels).map { m.cellFormatted(pattern: pattern, row: row, channel: $0, width: width, pad: pad) }
+        }
+    }
+}

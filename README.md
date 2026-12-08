@@ -69,43 +69,69 @@ push and pull request. The manual **Update libopenmpt** workflow runs
 
 ## Swift API
 
-`OpenMPTKit.Module` wraps an `openmpt_module *` and owns its lifetime. The
-class is `@unchecked Sendable` so the underlying handle can be captured by an
-audio render block.
+The API is built so that Swift 6 strict concurrency makes misuse a compile
+error. Three layers:
+
+| Type | Sendable | Use it for |
+| --- | --- | --- |
+| `Player` | yes | Real-time playback through `AVAudioEngine`; control and state from any thread or actor. |
+| `ModuleInfo` | yes | Metadata, names, order list and pattern data, from anywhere. |
+| `Renderer` / `Module` | no | Single-owner rendering for offline export, AUv3 hosts and tests. |
+
+### Playback
 
 ```swift
+import AVFoundation
 import OpenMPTKit
 
-let module = try Module(url: URL(filePath: "song.mod"))
-print(module.title, module.typeLong, module.numChannels)
+let player = try Player(url: songURL)   // owns its own libopenmpt instances
+let engine = AVAudioEngine()            // you own the engine and the graph
+player.attach(to: engine)               // or engine.attach(player.makeSourceNode())
+try engine.start()
 
-// Render 1024 stereo frames at 48 kHz into pre-allocated buffers.
-let frames = module.renderStereo(
-    sampleRate: 48_000,
-    frameCount: 1024,
-    left: leftBuffer,
-    right: rightBuffer
-)
+player.seek(order: 3)                   // queued; applied on the next render callback
+player.setControl(.emulateAmiga(true))
+player.pause()
 ```
 
-Currently exposed:
+How it works:
 
-- **Metadata** — `title`, `artist`, `type`, `typeLong`, `tracker`, `date`,
-  `message`.
-- **Counts** — channels, orders, patterns, instruments, samples, subsongs.
-- **Named lists** — `sampleNames`, `instrumentNames`, `subsongNames`,
-  `patternName(_:)`.
-- **Pattern data** — `cellRaw`, `cellFormatted` (per-field and whole-cell),
-  `cellHighlight` for OpenMPT-style colouring.
-- **Live state** — `currentOrder`, `currentPattern`, `currentRow`,
-  `currentSpeed`, `currentTempo`, `currentPlayingChannels`, `estimatedBPM`.
-- **Playback** — `durationSeconds`, `positionSeconds`, `seek(toSeconds:)`,
-  `setRepeatCount(_:)`, `renderStereo(...)`.
+- Control calls enqueue a command; the render callback drains the queue
+  with a try-lock, so the audio thread never blocks or allocates.
+- The render callback renders in slices (`sliceFrames`, default 256) and
+  stores a host-time-stamped `PlaybackState` after each slice.
+- `player.state(atMediaTime:)` / `state(atHostTime:)` return the snapshot
+  that is *audible* at that time, compensating for the output's presentation
+  latency. `player.state` means now.
+- `player.events()` is an `AsyncStream` of row changes and end of song, as
+  they become audible, delivered off the audio thread.
 
-Not yet wrapped (just call the C API directly through `Clibopenmpt` if you
-need them): tuning controls (`openmpt_module_set_render_param`,
-`openmpt_module_ctl_set_*`), order-row seeking, per-channel VU meters,
-subsong selection.
+```swift
+// In a display-link or TimelineView tick:
+let s = player.state(atMediaTime: link.targetTimestamp)
+drawPattern(order: s.order, row: s.row, vu: s.channelVU)
+
+// Or react to rows:
+for await case let .row(order, pattern, row) in player.events() { … }
+```
+
+### Module info
+
+```swift
+let info = player.info                  // or try ModuleInfo(url:)
+print(info.title, info.typeLong, info.numChannels)
+let cells = info.rowFormatted(pattern: 0, row: 0)
+```
+
+### Low level
+
+`Renderer(module:sampleRate:)` takes a `Module` as `sending`, so after the
+hand-off the compiler rejects any other use of that module. Call
+`render(left:right:frameCount:)` from whichever single thread owns it.
+
+`Module` exposes metadata, pattern data, seeking (`seek(toSeconds:)`,
+`seek(order:row:)`), subsongs, render parameters (`setRenderParameter`) and
+controls (`setControl`: Amiga resampler emulation, tempo and pitch factor).
 
 ## CLIs
 
@@ -124,8 +150,9 @@ names, and any embedded message — one block per file.
 swift run mptplay path/to/song.mod
 ```
 
-Plays the module to the default output device via `AVAudioEngine` +
-`AVAudioSourceNode`. Stops automatically at end-of-song. Ctrl-C to interrupt.
+Plays the module to the default output device via `Player` and prints each
+row as it becomes audible. Stops automatically at end-of-song. Ctrl-C to
+interrupt.
 
 ## Caveats
 
