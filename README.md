@@ -111,6 +111,8 @@ How it works:
 - `player.state(atMediaTime:)` / `state(atHostTime:)` return the snapshot
   that is *audible* at that time, compensating for the output's presentation
   latency. `player.state` means now.
+- History is bounded by `Player(history:)` (default 150 ms): enough for
+  typical output latency. Raise it if your output latency is larger.
 - `player.events()` is an `AsyncStream` of row changes and end of song, as
   they become audible, delivered off the audio thread.
 

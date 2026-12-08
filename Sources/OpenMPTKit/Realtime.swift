@@ -233,6 +233,26 @@ final class PlayerShared: Sendable {
 
     static let commandCapacity = 256
 
+    /// Largest render callback we plan for. Core Audio typically asks for
+    /// 128...1024 frames; 4096 covers large-buffer and low-power cases.
+    static let maxCallbackFrames = 4096
+
+    /// Shared-ring slots needed to look back `history`, plus one maximal
+    /// callback of slack because a whole callback publishes at once.
+    static func historyCapacity(history: Duration, sampleRate: Int, sliceFrames: Int) -> Int {
+        let c = history.components
+        let seconds = Double(c.seconds) + Double(c.attoseconds) * 1e-18
+        let historySlices = Int((max(0, seconds) * Double(sampleRate) / Double(sliceFrames)).rounded(.up))
+        let callbackSlices = (maxCallbackFrames + sliceFrames - 1) / sliceFrames
+        return max(8, historySlices + callbackSlices)
+    }
+
+    /// Staging-ring slots: two maximal callbacks, so one missed try-lock
+    /// loses nothing.
+    static func stagingCapacity(sliceFrames: Int) -> Int {
+        max(8, 2 * ((maxCallbackFrames + sliceFrames - 1) / sliceFrames))
+    }
+
     let voicesPerSlot: Int
 
     init(channels: Int, snapshotCapacity: Int, voicesPerSlot: Int) {
@@ -296,7 +316,7 @@ final class RealtimeCore {
     private var ended = false
     private var lastStamp: UInt64 = 0
 
-    init(renderer: Renderer, shared: PlayerShared, sliceFrames: Int, stagingCapacity: Int = 64) {
+    init(renderer: Renderer, shared: PlayerShared, sliceFrames: Int, stagingCapacity: Int = 32) {
         precondition(sliceFrames > 0)
         self.renderer = renderer
         self.shared = shared

@@ -39,17 +39,24 @@ public final class Player: Sendable {
     ///   - backgroundVoices: How many active NNA background voices to
     ///     capture per snapshot, on top of one voice per pattern channel.
     ///     Pass `nil` to disable voice capture entirely.
+    ///   - history: How far back `state(at…)` can look. Must cover the
+    ///     output's presentation latency plus how far in the past you query
+    ///     (a display link's target time is in the future, so usually
+    ///     latency alone). Queries older than this return the oldest
+    ///     snapshot kept.
     public convenience init(
         url: URL,
         sampleRate: Int = 48_000,
         sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64
+        backgroundVoices: Int? = 64,
+        history: Duration = .milliseconds(150)
     ) throws {
         try self.init(
             data: try Data(contentsOf: url),
             sampleRate: sampleRate,
             sliceFrames: sliceFrames,
-            backgroundVoices: backgroundVoices
+            backgroundVoices: backgroundVoices,
+            history: history
         )
     }
 
@@ -57,13 +64,14 @@ public final class Player: Sendable {
         data: Data,
         sampleRate: Int = 48_000,
         sliceFrames: Int = 256,
-        backgroundVoices: Int? = 64
+        backgroundVoices: Int? = 64,
+        history: Duration = .milliseconds(150)
     ) throws {
         info = try ModuleInfo(data: data)
         self.sampleRate = sampleRate
         let renderer = Renderer(module: try Module(data: data), sampleRate: sampleRate)
-        // Keep ~1 s of history so latency compensation always finds a match.
-        let capacity = max(64, sampleRate / sliceFrames + 16)
+        let capacity = PlayerShared.historyCapacity(
+            history: history, sampleRate: sampleRate, sliceFrames: sliceFrames)
         let voicesPerSlot = backgroundVoices.map {
             min(renderer.numChannels + max(0, $0), renderer.module.maxVoices)
         } ?? 0
@@ -73,7 +81,12 @@ public final class Player: Sendable {
             voicesPerSlot: voicesPerSlot
         )
         self.shared = shared
-        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames))
+        core = CoreBox(RealtimeCore(
+            renderer: renderer,
+            shared: shared,
+            sliceFrames: sliceFrames,
+            stagingCapacity: PlayerShared.stagingCapacity(sliceFrames: sliceFrames)
+        ))
     }
 
     // MARK: - Audio graph
