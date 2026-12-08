@@ -1,37 +1,35 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import OpenMPTKit
 
-// Drives the render-thread core directly with synthetic host times, so the
-// command queue, snapshot ring and latency lookup are tested without an
-// audio device (and on Linux).
+// Drives the render-thread core directly with a synthetic nanosecond host
+// clock, so tick splitting, snapshots, latency and events are tested without
+// an audio device (and on Linux).
 
-private struct Harness {
+private let sampleRate = 48_000
+private let tpf = 1e9 / Double(sampleRate)  // host ticks per frame
+
+private final class Harness {
     let core: RealtimeCore
     let shared: PlayerShared
-    let sampleRate = 48_000
-    let ticksPerSecond = 1_000_000_000.0  // nanosecond host clock
     var hostTime: UInt64 = 1_000_000_000
     var left: [Float]
     var right: [Float]
 
-    init(sliceFrames: Int = 256, bufferFrames: Int = 1024) throws {
-        let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
+    init(bufferFrames: Int = 512, initialCapacity: Int? = 4096) throws {
+        let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: sampleRate)
         shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: renderer.numChannels + 16,
-                              sampleRate: 48_000, sliceFrames: sliceFrames, initialCapacity: 256)
-        core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames)
+                              sampleRate: sampleRate, initialCapacity: initialCapacity)
+        core = RealtimeCore(renderer: renderer, shared: shared)
         left = Array(repeating: 0, count: bufferFrames)
         right = Array(repeating: 0, count: bufferFrames)
     }
 
-    var ticksPerFrame: Double { ticksPerSecond / Double(sampleRate) }
-
     /// Render one callback's worth and advance host time.
-    mutating func callback() {
+    func callback() {
         let frames = left.count
         let t = hostTime
-        let core = self.core
-        let tpf = ticksPerFrame
         left.withUnsafeMutableBufferPointer { l in
             right.withUnsafeMutableBufferPointer { r in
                 core.render(left: l.baseAddress!, right: r.baseAddress!, frames: frames, hostTime: t, ticksPerFrame: tpf)
@@ -40,192 +38,243 @@ private struct Harness {
         hostTime += UInt64(Double(frames) * tpf)
     }
 
-    mutating func run(seconds: Double) {
-        let n = Int(seconds * Double(sampleRate)) / left.count
-        for _ in 0..<n { callback() }
+    func run(seconds: Double) {
+        for _ in 0..<Int(seconds * Double(sampleRate)) / left.count { callback() }
+    }
+
+    func state(at t: UInt64? = nil) -> PlaybackState { shared.state(atHostTime: t ?? hostTime) }
+
+    /// All events published so far, without timing.
+    func drainEvents() -> [PlaybackEvent] {
+        shared.events.withLock { q in
+            var out: [PlaybackEvent] = []
+            while let e = q.pop() { out.append(e.event) }
+            return out
+        }
+    }
+}
+
+private let tickFrames = 960  // MOD default: speed 6, tempo 125 → 20 ms per tick
+
+@Test func tickSplittingDoesNotChangeTheAudio() throws {
+    // Render 3 s through the core (split at every tick boundary) and
+    // straight through libopenmpt; the output must be bit-identical.
+    let h = try Harness(bufferFrames: 700)  // odd size so callbacks straddle ticks
+    let plain = try Module(data: Fixtures.modData)
+    let n = 700
+    var pl = [Float](repeating: 0, count: n), pr = pl
+    for _ in 0..<(3 * sampleRate / n) {
+        h.callback()
+        _ = pl.withUnsafeMutableBufferPointer { l in
+            pr.withUnsafeMutableBufferPointer { r in
+                plain.renderStereo(sampleRate: Int32(sampleRate), frameCount: n, left: l.baseAddress!, right: r.baseAddress!)
+            }
+        }
+        #expect(h.left == pl)
+        #expect(h.right == pr)
     }
 }
 
 @Test func initialStateIsAvailableBeforeRendering() throws {
     let h = try Harness()
-    let s = h.shared.state(atHostTime: 0)
-    #expect(s.hostTime == 0)
+    let s = h.state(at: 0)
     #expect(s.order == 0 && s.row == 0)
     #expect(s.channelVU.count == 4)
 }
 
-@Test func snapshotsAdvanceWithHostTime() throws {
-    var h = try Harness()
+@Test func oneSnapshotPerTick() throws {
+    let h = try Harness()
     let start = h.hostTime
-    h.run(seconds: 1.0)
-    let early = h.shared.state(atHostTime: start + 10_000_000)  // +10 ms
-    let late = h.shared.state(atHostTime: h.hostTime)
-    #expect(late.positionSeconds > early.positionSeconds)
-    #expect(late.row > early.row || late.order > early.order)
-    #expect(late.hostTime <= h.hostTime)
+    h.run(seconds: 0.5)
+    // Sample the middle of each of the first 20 ticks; tick numbers must
+    // step 0,1,...,5,0,1,... and rows advance every 6 ticks.
+    for k in 0..<20 {
+        let mid = start + UInt64((Double(k * tickFrames) + Double(tickFrames) / 2) * tpf)
+        let s = h.state(at: mid)
+        #expect(s.tick == k % 6, "tick \(k)")
+        #expect(s.row == k / 6, "tick \(k)")
+        #expect(s.ticksPerRow == 6)
+        #expect(abs(s.tickProgress - 0.5) < 0.01, "tick \(k)")
+    }
 }
 
-@Test func lookupReturnsSliceGranularState() throws {
-    var h = try Harness(sliceFrames: 128)
-    h.callback()
-    // Each 128-frame slice at 48 kHz is ~2.67 ms; a time inside the second
-    // slice must resolve to the first slice's end-of-slice snapshot.
-    let sliceTicks = UInt64(128 * h.ticksPerFrame)
-    let t = h.hostTime - UInt64(1024 * h.ticksPerFrame) + sliceTicks + sliceTicks / 2
-    let s = h.shared.state(atHostTime: t)
-    #expect(s.hostTime == h.hostTime - UInt64(1024 * h.ticksPerFrame) + sliceTicks)
+@Test func playheadExtrapolatesWithinTick() throws {
+    let h = try Harness()
+    let start = h.hostTime
+    h.run(seconds: 0.5)
+    let t0 = start + UInt64(Double(5 * tickFrames + 10) * tpf)
+    let a = h.state(at: t0)
+    let b = h.state(at: t0 + 10_000_000)  // +10 ms, same tick
+    #expect(a.tick == b.tick)
+    #expect(abs((b.positionSeconds - a.positionSeconds) - 0.010) < 0.0005)
+    #expect(b.tickProgress > a.tickProgress)
+    // A voice's position moves by increment × frames.
+    let va = a.voices[0], vb = b.voices[0]
+    #expect(va.isActive)
+    let expected = va.increment * 480
+    let moved = (vb.position - va.position + Double(vb.loopEnd - vb.loopStart))
+        .truncatingRemainder(dividingBy: Double(vb.loopEnd - vb.loopStart))
+    #expect(abs(moved - expected.truncatingRemainder(dividingBy: Double(vb.loopEnd - vb.loopStart))) < 0.01)
 }
 
 @Test func latencyShiftsAudibleState() throws {
-    var h = try Harness()
+    let h = try Harness()
     h.run(seconds: 0.5)
     let now = h.hostTime
-    let noLatency = h.shared.state(atHostTime: now)
-    h.shared.latencyTicks.store(200_000_000, ordering: .relaxed)  // 200 ms
-    let withLatency = h.shared.state(atHostTime: now)
-    #expect(withLatency.positionSeconds < noLatency.positionSeconds)
-    #expect(withLatency.hostTime <= now)
+    let noLatency = h.state(at: now)
+    h.shared.setLatency(reported: 0.2)
+    let withLatency = h.state(at: now)
+    #expect(abs((noLatency.positionSeconds - withLatency.positionSeconds) - 0.2) < 0.03)
 }
 
-@Test func seekCommandAppliesOnNextCallback() throws {
-    var h = try Harness()
+@Test func seekAppliesOnNextCallbackAndIsReported() throws {
+    let h = try Harness()
     h.run(seconds: 0.25)
+    _ = h.drainEvents()
     h.shared.send(.seekOrderRow(order: 1, row: 32))
     h.callback()
-    let s = h.shared.state(atHostTime: h.hostTime)
+    let s = h.state()
     #expect(s.order == 1)
     #expect(s.row >= 32)
+    let events = h.drainEvents()
+    guard case let .seeked(order, row, seconds)? = events.first else {
+        Issue.record("expected .seeked first, got \(events)")
+        return
+    }
+    #expect(order == 1 && row == 32)
+    #expect(seconds > 0)
+    #expect(events.contains(.row(order: 1, pattern: 0, row: 32)))
 }
 
-@Test func pauseOutputsSilenceAndHoldsPosition() throws {
-    var h = try Harness()
-    h.run(seconds: 0.25)
+@Test func pauseResumeStopEvents() throws {
+    let h = try Harness()
+    h.run(seconds: 0.1)
     h.shared.send(.paused(true))
     h.callback()
-    let held = h.shared.state(atHostTime: h.hostTime)
+    let held = h.state()
     #expect(held.isPaused)
-    #expect(h.left.allSatisfy { $0 == 0 } && h.right.allSatisfy { $0 == 0 })
-    h.run(seconds: 0.25)
-    #expect(h.shared.state(atHostTime: h.hostTime).positionSeconds == held.positionSeconds)
+    #expect(h.left.allSatisfy { $0 == 0 })
+    h.run(seconds: 0.1)
+    #expect(h.state().positionSeconds == held.positionSeconds)
 
     h.shared.send(.paused(false))
     h.run(seconds: 0.1)
-    let resumed = h.shared.state(atHostTime: h.hostTime)
-    #expect(!resumed.isPaused)
-    #expect(resumed.positionSeconds > held.positionSeconds)
-}
+    #expect(!h.state().isPaused)
+    #expect(h.state().positionSeconds > held.positionSeconds)
 
-@Test func endOfSongIsReportedAndOutputIsSilent() throws {
-    var h = try Harness()
-    let duration = h.core.renderer.module.durationSeconds
-    h.shared.send(.seekSeconds(duration - 0.1))
-    h.run(seconds: 0.5)
-    #expect(h.shared.state(atHostTime: h.hostTime).hasEnded)
-    #expect(h.left.allSatisfy { $0 == 0 })
-
-    h.shared.send(.seekSeconds(0))
+    h.shared.send(.stop)
     h.callback()
-    #expect(!h.shared.state(atHostTime: h.hostTime).hasEnded)
+    #expect(h.state().isPaused)
+    #expect(h.state().positionSeconds == 0)
+    h.shared.send(.paused(false))
+    h.callback()
+
+    let kinds = h.drainEvents().filter {
+        if case .row = $0 { false } else { true }
+    }
+    #expect(kinds == [.started, .paused, .resumed, .stopped, .started])
 }
 
-@Test func eventsStreamReportsRowsAndEnd() async throws {
-    var h = try Harness()
-    h.run(seconds: 0.5)
-    let midSong = h.shared.state(atHostTime: h.hostTime)
-    let duration = h.core.renderer.module.durationSeconds
-    h.shared.send(.seekSeconds(duration - 0.1))
-    let beforeEnd = h.hostTime
-    h.run(seconds: 0.5)
-    let afterEnd = h.hostTime
-
-    // Feed the stream a clock that starts mid-song, then jumps past the end.
-    let clock = Clock(beforeEnd - 1)
-    var events: [PlaybackEvent] = []
-    for await event in h.shared.events(pollInterval: .milliseconds(1), now: { clock.now }) {
-        events.append(event)
-        if events.count == 1 { clock.now = afterEnd }
-        if event == .ended { break }
+@Test func everyRowIsReportedExactlyOnce() throws {
+    // Play the whole fixture (2 orders × 64 rows) and check the row events.
+    let h = try Harness(bufferFrames: 1024)
+    h.run(seconds: 16)  // 128 rows × 120 ms = 15.36 s
+    let events = h.drainEvents()
+    let rows = events.compactMap { e -> [Int]? in
+        if case let .row(o, _, r) = e { [o, r] } else { nil }
     }
-    #expect(events.first == .row(order: midSong.order, pattern: midSong.pattern, row: midSong.row))
+    #expect(rows.count == 128, "\(rows.count) rows; first \(rows.prefix(3)), last \(rows.suffix(3)), events \(events.count)")
+    #expect(rows == (0..<128).map { [$0 / 64, $0 % 64] })
+    #expect(events.first == .started)
     #expect(events.last == .ended)
+    #expect(h.state().hasEnded)
+    #expect(h.core.droppedEvents == 0)
 }
 
-private final class Clock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64
-    init(_ value: UInt64) { self.value = value }
-    var now: UInt64 {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
-    }
-}
+@Test func eventsAreDeliveredWhenAudible() async throws {
+    let h = try Harness()
+    h.shared.setLatency(reported: 0.1)
+    let t0 = h.hostTime
+    let clock = TestClock(t0)
+    let received = Received()
+    let shared = h.shared
+    let stream = shared.subscribe()
+    let pump = Task { await shared.runEventPump(now: { clock.now }, maxSleep: .milliseconds(1)) }
+    let reader = Task { for await e in stream { received.append(e) } }
+    defer { pump.cancel(); reader.cancel() }
 
-@Test func commandQueueDropsWhenFull() {
-    var q = CommandQueue(capacity: 2)
-    let a = q.push(.paused(true))
-    let b = q.push(.paused(false))
-    let c = q.push(.repeatCount(1))
-    #expect(a && b && !c)
-    let out = UnsafeMutablePointer<Command>.allocate(capacity: 2)
-    defer { out.deallocate() }
-    let drained = q.drain(into: out)
-    #expect(drained == 2)
-    out.deinitialize(count: 2)
-    let remaining = q.count
-    #expect(remaining == 0)
-}
+    h.run(seconds: 0.2)  // renders .started, row 0 (at ~0 ms) and row 1 (at 120 ms)
 
-@Test func historyCapacityFollowsLatency() {
-    // 0 latency: one 4096-frame callback (16 slices) + 2 pad.
-    #expect(PlayerShared.historyCapacity(latency: 0, sampleRate: 48_000, sliceFrames: 256) == 18)
-    // 200 ms (Bluetooth-ish) at 48 kHz in 256-frame slices = 38 slices.
-    #expect(PlayerShared.historyCapacity(latency: 0.2, sampleRate: 48_000, sliceFrames: 256) == 38 + 16 + 2)
-    #expect(PlayerShared.stagingCapacity(sliceFrames: 256) == 32)
-}
+    // Clock at render time 50 ms + 100 ms latency: only row 0 is audible.
+    clock.now = t0 + 150_000_000
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0)])
 
-private func renderFor(_ core: RealtimeCore, callbacks: Int, start: UInt64, tpf: Double) -> UInt64 {
-    var t = start
-    var l = [Float](repeating: 0, count: 1024)
-    var r = l
-    for _ in 0..<callbacks {
-        l.withUnsafeMutableBufferPointer { lp in
-            r.withUnsafeMutableBufferPointer { rp in
-                core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 1024, hostTime: t, ticksPerFrame: tpf)
-            }
-        }
-        t += UInt64(1024 * tpf)
-    }
-    return t
+    // Row 1 (rendered at 120 ms) becomes audible at 220 ms.
+    clock.now = t0 + 230_000_000
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0), .row(order: 0, pattern: 0, row: 1)])
 }
 
 @Test func settingLatencyResizesHistoryAndKeepsSnapshots() throws {
-    let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
-    let shared = PlayerShared(channels: 4, voicesPerSlot: 4, sampleRate: 48_000, sliceFrames: 256)
-    let core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: 256,
-                            stagingCapacity: PlayerShared.stagingCapacity(sliceFrames: 256))
-    let tpf = 1e9 / 48_000.0
-    #expect(shared.historyCapacity == 18)
+    let h = try Harness(initialCapacity: nil)
+    let zero = PlayerShared.historyCapacity(latency: 0, sampleRate: sampleRate)
+    #expect(h.shared.historyCapacity == zero)
+    h.run(seconds: 0.5)
+    let before = h.state()
 
-    var t = renderFor(core, callbacks: 20, start: 1_000_000_000, tpf: tpf)
-    let before = shared.state(atHostTime: t)
+    h.shared.setLatency(reported: 0.2)  // e.g. AirPods
+    #expect(h.shared.historyCapacity == PlayerShared.historyCapacity(latency: 0.2, sampleRate: sampleRate))
+    // Snapshots survive the resize: looking 200 ms later lands on the same tick.
+    let after = h.state(at: h.hostTime + 200_000_000)
+    #expect(after.order == before.order && after.row == before.row && after.tick == before.tick)
 
-    shared.setLatency(reported: 0.2)  // e.g. AirPods
-    #expect(shared.historyCapacity == 56)
-    // Existing snapshots survive the resize.
-    let after = shared.state(atHostTime: t + 200_000_000)
-    #expect(after.positionSeconds == before.positionSeconds)
+    // After more playback, the audible state is 200 ms behind the newest.
+    h.run(seconds: 1)
+    let audible = h.state()
+    h.shared.setLatency(reported: 0.2)  // unchanged; re-read
+    #expect(audible.positionSeconds > 1.2 && audible.positionSeconds < 1.35)
 
-    // After enough playback, a 200 ms lookback resolves within one slice.
-    t = renderFor(core, callbacks: 200, start: t, tpf: tpf)
-    let s = shared.state(atHostTime: t)
-    #expect(s.hostTime <= t && t - s.hostTime < UInt64(256 * tpf) + 1)
+    // Adjustment lowers the total; total never goes below zero.
+    h.shared.setLatency(adjustment: -0.15)
+    #expect(h.shared.latencyTicks.load(ordering: .relaxed) == HostClock.ticks(seconds: 0.2 - 0.15))
+    h.shared.setLatency(adjustment: -1)
+    #expect(h.shared.latencyTicks.load(ordering: .relaxed) == 0)
+}
 
-    // A negative user adjustment lowers the total and shrinks the ring.
-    shared.setLatency(adjustment: -0.15)
-    #expect(shared.historyCapacity == PlayerShared.historyCapacity(latency: 0.05, sampleRate: 48_000, sliceFrames: 256))
-    #expect(shared.latencyTicks.load(ordering: .relaxed) == HostClock.ticks(seconds: 0.05))
+@Test func capacitiesAreSizedInTicks() {
+    // 4096 frames at 48 kHz = 85.3 ms → 35 ticks of 2.5 ms.
+    #expect(PlayerShared.historyCapacity(latency: 0, sampleRate: 48_000) == 35 + 2)
+    #expect(PlayerShared.historyCapacity(latency: 0.2, sampleRate: 48_000) == 80 + 35 + 2)
+    #expect(PlayerShared.stagingCapacity(sampleRate: 48_000) == 2 * 35 + 4)
+}
 
-    // Total latency never goes below zero.
-    shared.setLatency(adjustment: -1)
-    #expect(shared.latencyTicks.load(ordering: .relaxed) == 0)
+@Test func fixedQueueIsFIFOAndBounded() {
+    var q = FixedQueue<Int>(capacity: 3)
+    let pushes = [q.push(1), q.push(2), q.push(3), q.push(4)]
+    #expect(pushes == [true, true, true, false])
+    let a = q.pop(), b = q.pop()
+    #expect(a == 1 && b == 2)
+    let c = q.push(5)
+    #expect(c)
+    var other = FixedQueue<Int>(capacity: 1)
+    let moved = q.move(into: &other)
+    #expect(moved == 1)
+    let rest = [q.pop(), q.pop(), other.pop()]
+    #expect(rest == [5, nil, 3])
+}
+
+private final class TestClock: Sendable {
+    private let value: Atomic<UInt64>
+    init(_ v: UInt64) { value = Atomic(v) }
+    var now: UInt64 {
+        get { value.load(ordering: .relaxed) }
+        set { value.store(newValue, ordering: .relaxed) }
+    }
+}
+
+private final class Received: Sendable {
+    private let events = Mutex<[PlaybackEvent]>([])
+    func append(_ e: PlaybackEvent) { events.withLock { $0.append(e) } }
+    var all: [PlaybackEvent] { events.withLock { $0 } }
 }

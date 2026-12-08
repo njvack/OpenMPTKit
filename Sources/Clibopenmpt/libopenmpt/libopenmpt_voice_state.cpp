@@ -25,6 +25,15 @@ std::int32_t module_impl::get_max_voices() const {
 	return OpenMPT::MAX_CHANNELS;
 }
 
+void module_impl::get_tick_state( openmpt_tick_state & state ) const {
+	const OpenMPT::PlayState & ps = m_sndFile->m_PlayState;
+	state.frames_until_tick_end = static_cast<int32_t>( ps.RemainingTickSamples() );
+	state.frames_per_tick = static_cast<int32_t>( ps.m_nSamplesPerTick );
+	state.tick = static_cast<int32_t>( ps.m_nTickCount );
+	state.ticks_per_row = static_cast<int32_t>( ps.TicksOnRow() );
+	state.fading = ps.m_flags[ OpenMPT::SONG_FADINGSONG ] ? 1 : 0;
+}
+
 std::int32_t module_impl::get_pitch_mode() const {
 	if ( m_sndFile->PeriodsAreFrequencies() ) {
 		return OPENMPT_PITCH_MODE_FREQUENCIES;

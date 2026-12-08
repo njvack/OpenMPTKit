@@ -1,20 +1,29 @@
-Expose per-voice mixer state (OpenMPTKit extension).
+Expose per-voice mixer state and tick position (OpenMPTKit extension).
 
-Adds openmpt_module_get_voice_states(), openmpt_module_get_max_voices() and
-openmpt_module_get_pitch_mode(), declared in the new header
-libopenmpt/libopenmpt_voice_state.h. They copy fields of
-CSoundFile::m_PlayState.Chn[] (ModChannel) into a flat POD struct:
-sample/instrument, position and increment, playback frequency, raw period,
-loop points, volumes, panning, envelope positions and flags. One entry per
-pattern channel, then each active NNA background voice.
+Adds, in the new header libopenmpt/libopenmpt_voice_state.h:
 
-Touches upstream files only minimally: a forward declaration and three
-method declarations in libopenmpt_impl.hpp, and three C wrappers plus an
-include in libopenmpt_c.cpp. The implementation lives in the new file
-libopenmpt/libopenmpt_voice_state.cpp. Nothing under soundlib/ changes.
+- openmpt_module_get_voice_states(), openmpt_module_get_max_voices() and
+  openmpt_module_get_pitch_mode(). They copy fields of
+  CSoundFile::m_PlayState.Chn[] (ModChannel) into a flat POD struct:
+  sample/instrument, position and increment, playback frequency, raw
+  period, loop points, volumes, panning, envelope positions and flags. One
+  entry per pattern channel, then each active NNA background voice.
+- openmpt_module_get_tick_state(): frames left in the current tick, tick
+  length, tick within the row, ticks per row, and whether the song is in
+  its post-end fade. CSoundFile::Read() never mixes across a tick boundary
+  in one chunk, so rendering exactly the remaining frames stops on a
+  boundary without changing the audio; OpenMPTKit uses this to snapshot
+  state once per tick.
+
+Upstream files change only minimally: a forward declaration and four
+method declarations in libopenmpt_impl.hpp, four C wrappers plus an
+include in libopenmpt_c.cpp, and one public const accessor
+(RemainingTickSamples) in soundlib/PlayState.h, because m_nBufferCount is
+protected. The implementation lives in the new file
+libopenmpt/libopenmpt_voice_state.cpp.
 
 diff --git a/libopenmpt/libopenmpt_c.cpp b/libopenmpt/libopenmpt_c.cpp
-index 99a8580..0c7728c 100644
+index 99a8580..c1c8a5f 100644
 --- a/libopenmpt/libopenmpt_c.cpp
 +++ b/libopenmpt/libopenmpt_c.cpp
 @@ -16,6 +16,7 @@
@@ -25,7 +34,7 @@ index 99a8580..0c7728c 100644
  
  #include "libopenmpt_impl.hpp"
  #include "libopenmpt_ext_impl.hpp"
-@@ -1083,6 +1084,33 @@ float openmpt_module_get_current_channel_vu_right( openmpt_module * mod, int32_t
+@@ -1083,6 +1084,46 @@ float openmpt_module_get_current_channel_vu_right( openmpt_module * mod, int32_t
  	}
  	return 0.0;
  }
@@ -33,6 +42,19 @@ index 99a8580..0c7728c 100644
 +	try {
 +		openmpt::interface::check_soundfile( mod );
 +		return mod->impl->get_max_voices();
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
++int openmpt_module_get_tick_state( openmpt_module * mod, openmpt_tick_state * state ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		if ( !state ) {
++			return 0;
++		}
++		mod->impl->get_tick_state( *state );
++		return 1;
 +	} catch ( ... ) {
 +		openmpt::report_exception( __func__, mod );
 +	}
@@ -60,24 +82,26 @@ index 99a8580..0c7728c 100644
  	try {
  		openmpt::interface::check_soundfile( mod );
 diff --git a/libopenmpt/libopenmpt_impl.hpp b/libopenmpt/libopenmpt_impl.hpp
-index dab6981..374850d 100644
+index dab6981..3ba86e3 100644
 --- a/libopenmpt/libopenmpt_impl.hpp
 +++ b/libopenmpt/libopenmpt_impl.hpp
-@@ -56,6 +56,8 @@ class CSoundFile;
+@@ -56,6 +56,9 @@ class CSoundFile;
  struct DithersWrapperOpenMPT;
  } // namespace OpenMPT
  
 +struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
++struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
 +
  namespace openmpt {
  
  namespace version {
-@@ -238,6 +240,10 @@ public:
+@@ -238,6 +241,11 @@ public:
  	float get_current_channel_vu_right( std::int32_t channel ) const;
  	float get_current_channel_vu_rear_left( std::int32_t channel ) const;
  	float get_current_channel_vu_rear_right( std::int32_t channel ) const;
 +	// OpenMPTKit voice-state extension, see libopenmpt_voice_state.cpp
 +	std::int32_t get_max_voices() const;
++	void get_tick_state( ::openmpt_tick_state & state ) const;
 +	std::int32_t get_pitch_mode() const;
 +	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
  	std::int32_t get_num_subsongs() const;
@@ -85,10 +109,10 @@ index dab6981..374850d 100644
  	std::int32_t get_num_orders() const;
 diff --git a/libopenmpt/libopenmpt_voice_state.cpp b/libopenmpt/libopenmpt_voice_state.cpp
 new file mode 100644
-index 0000000..cac0a9c
+index 0000000..4e51be8
 --- /dev/null
 +++ b/libopenmpt/libopenmpt_voice_state.cpp
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,139 @@
 +/*
 + * libopenmpt_voice_state.cpp
 + * --------------------------
@@ -114,6 +138,15 @@ index 0000000..cac0a9c
 +
 +std::int32_t module_impl::get_max_voices() const {
 +	return OpenMPT::MAX_CHANNELS;
++}
++
++void module_impl::get_tick_state( openmpt_tick_state & state ) const {
++	const OpenMPT::PlayState & ps = m_sndFile->m_PlayState;
++	state.frames_until_tick_end = static_cast<int32_t>( ps.RemainingTickSamples() );
++	state.frames_per_tick = static_cast<int32_t>( ps.m_nSamplesPerTick );
++	state.tick = static_cast<int32_t>( ps.m_nTickCount );
++	state.ticks_per_row = static_cast<int32_t>( ps.TicksOnRow() );
++	state.fading = ps.m_flags[ OpenMPT::SONG_FADINGSONG ] ? 1 : 0;
 +}
 +
 +std::int32_t module_impl::get_pitch_mode() const {
@@ -221,10 +254,10 @@ index 0000000..cac0a9c
 +} // namespace openmpt
 diff --git a/libopenmpt/libopenmpt_voice_state.h b/libopenmpt/libopenmpt_voice_state.h
 new file mode 100644
-index 0000000..7e0f987
+index 0000000..c90e26c
 --- /dev/null
 +++ b/libopenmpt/libopenmpt_voice_state.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,117 @@
 +/*
 + * libopenmpt_voice_state.h
 + * ------------------------
@@ -301,6 +334,26 @@ index 0000000..7e0f987
 +	float vu_right;
 +} openmpt_voice_state;
 +
++typedef struct openmpt_tick_state {
++	int32_t frames_until_tick_end; /* frames left in the current tick; 0 = the next render starts a new tick */
++	int32_t frames_per_tick;       /* length of the current tick in frames */
++	int32_t tick;                  /* tick within the current row, 0-based */
++	int32_t ticks_per_row;         /* ticks on the current row, including fine and row pattern delays */
++	int32_t fading;                /* 1 while rendering the fade-out after the song ended (not a real tick) */
++} openmpt_tick_state;
++
++/*! Get where rendering is within the current tick.
++ *
++ * libopenmpt advances the song one tick at a time and never mixes across a
++ * tick boundary within one chunk. Rendering exactly `frames_until_tick_end`
++ * frames therefore stops on a tick boundary, and the next render call
++ * processes the following tick first. Splitting render calls this way does
++ * not change the audio.
++ *
++ * \return 1 on success, 0 on failure.
++ */
++LIBOPENMPT_API int openmpt_module_get_tick_state( openmpt_module * mod, openmpt_tick_state * state );
++
 +/*! Maximum number of voice slots (pattern channels plus NNA background voices). */
 +LIBOPENMPT_API int32_t openmpt_module_get_max_voices( openmpt_module * mod );
 +
@@ -322,3 +375,17 @@ index 0000000..7e0f987
 +#endif
 +
 +#endif /* LIBOPENMPT_VOICE_STATE_H */
+diff --git a/soundlib/PlayState.h b/soundlib/PlayState.h
+index 2709bd0..6c32268 100644
+--- a/soundlib/PlayState.h
++++ b/soundlib/PlayState.h
+@@ -95,6 +95,9 @@ public:
+ 	void UpdatePPQ(bool patternTransition) noexcept;
+ 	double PPQPos() const noexcept;
+ 
++	// OpenMPTKit: frames left to render in the current tick (see libopenmpt_voice_state.h)
++	constexpr samplecount_t RemainingTickSamples() const noexcept { return m_nBufferCount; }
++
+ 	constexpr bool AtStartOfTick() const noexcept
+ 	{
+ 		return m_nBufferCount == m_nSamplesPerTick;

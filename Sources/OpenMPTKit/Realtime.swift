@@ -11,12 +11,15 @@ import Glibc
 // Threading model:
 //  - Control calls (seek, pause, ...) enqueue a `Command` under a mutex.
 //    Callers are never real-time, so blocking briefly there is fine.
-//  - The render thread only ever *tries* each lock
-//    (`withLockIfAvailable`). If a lock is busy it carries on: commands
-//    wait until the next callback, snapshots wait in a render-thread-owned
-//    staging ring. The render thread therefore never blocks, never
-//    allocates, and never calls user code.
-//  - Readers copy snapshots out of the shared ring under its lock.
+//  - The render thread splits each callback at libopenmpt tick boundaries
+//    and records one snapshot per tick, plus events (rows, seeks, ...).
+//    It only ever *tries* each lock (`withLockIfAvailable`); if a lock is
+//    busy, commands wait for the next callback and snapshots/events wait in
+//    render-owned staging queues. The render thread never blocks, never
+//    allocates and never calls user code.
+//  - Readers copy snapshots out of the shared ring under its lock and
+//    extrapolate within the tick. An event pump task moves events out of
+//    the shared queue and delivers each when it becomes audible.
 
 // MARK: - Host clock
 
@@ -47,6 +50,59 @@ enum HostClock {
     }
 }
 
+// MARK: - Fixed-capacity FIFO
+
+/// Fixed-capacity FIFO; storage is allocated once. Uniquely owned
+/// (~Copyable), so it is safe to move between threads.
+struct FixedQueue<Element>: ~Copyable, @unchecked Sendable {
+    private let storage: UnsafeMutablePointer<Element>
+    let capacity: Int
+    private var head = 0
+    private(set) var count = 0
+
+    init(capacity: Int) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+        storage = .allocate(capacity: capacity)
+    }
+
+    deinit {
+        for i in 0..<count { (storage + (head + i) % capacity).deinitialize(count: 1) }
+        storage.deallocate()
+    }
+
+    var isEmpty: Bool { count == 0 }
+    var isFull: Bool { count == capacity }
+
+    /// Returns false (dropping `element`) if full.
+    mutating func push(_ element: Element) -> Bool {
+        guard count < capacity else { return false }
+        (storage + (head + count) % capacity).initialize(to: element)
+        count += 1
+        return true
+    }
+
+    mutating func pop() -> Element? {
+        guard count > 0 else { return nil }
+        let e = (storage + head).move()
+        head = (head + 1) % capacity
+        count -= 1
+        return e
+    }
+
+    /// Move elements into `other` until this queue is empty or `other` is
+    /// full. Returns how many moved.
+    @discardableResult
+    mutating func move(into other: inout FixedQueue<Element>) -> Int {
+        var n = 0
+        while count > 0 && !other.isFull {
+            _ = other.push(pop()!)
+            n += 1
+        }
+        return n
+    }
+}
+
 // MARK: - Commands
 
 enum Command: Sendable {
@@ -57,55 +113,56 @@ enum Command: Sendable {
     case renderParameter(Module.RenderParameter)
     case control(Module.Control)
     case paused(Bool)
+    case stop
 }
 
-/// Fixed-capacity FIFO of commands; storage is allocated once.
-/// Uniquely owned (~Copyable) storage: safe to move between threads.
-struct CommandQueue: ~Copyable, @unchecked Sendable {
-    private let storage: UnsafeMutablePointer<Command>
-    let capacity: Int
-    private(set) var count = 0
+typealias CommandQueue = FixedQueue<Command>
 
-    init(capacity: Int) {
-        self.capacity = capacity
-        storage = .allocate(capacity: capacity)
-    }
+// MARK: - Events
 
-    deinit {
-        storage.deinitialize(count: count)
-        storage.deallocate()
-    }
+/// POD event record written on the render thread.
+struct RawEvent: Sendable {
+    enum Kind: UInt8, Sendable { case started, paused, resumed, stopped, seeked, row, subsong, ended }
+    /// Render host time (before output latency).
+    var stamp: UInt64
+    var kind: Kind
+    var a: Int32 = 0
+    var b: Int32 = 0
+    var c: Int32 = 0
+    var seconds: Double = 0
 
-    /// Returns false (dropping the command) if the queue is full, which
-    /// only happens if nothing has rendered for a long time.
-    mutating func push(_ command: Command) -> Bool {
-        guard count < capacity else { return false }
-        (storage + count).initialize(to: command)
-        count += 1
-        return true
-    }
-
-    /// Move all queued commands into `destination` (which must hold
-    /// `capacity` elements, uninitialized). Returns how many were moved.
-    mutating func drain(into destination: UnsafeMutablePointer<Command>) -> Int {
-        let n = count
-        destination.moveInitialize(from: storage, count: n)
-        count = 0
-        return n
+    var event: PlaybackEvent {
+        switch kind {
+        case .started: .started
+        case .paused: .paused
+        case .resumed: .resumed
+        case .stopped: .stopped
+        case .seeked: .seeked(order: Int(a), row: Int(b), seconds: seconds)
+        case .row: .row(order: Int(a), pattern: Int(b), row: Int(c))
+        case .subsong: .subsongChanged(Int(a))
+        case .ended: .ended
+        }
     }
 }
+
+typealias EventQueue = FixedQueue<RawEvent>
 
 // MARK: - Snapshots
 
 /// Trivial (POD) part of a snapshot; VU levels and voices live in parallel
 /// buffers.
 struct Snapshot {
+    /// Render host time at which this state starts (before latency).
     var stamp: UInt64 = 0
+    /// Frames this state lasts (the tick length); 0 = don't extrapolate.
+    var frames: Int32 = 0
     var positionSeconds: Double = 0
     var tempo: Double = 0
     var order: Int32 = 0
     var pattern: Int32 = 0
     var row: Int32 = 0
+    var tick: Int32 = 0
+    var ticksPerRow: Int32 = 0
     var speed: Int32 = 0
     var playingChannels: Int32 = 0
     var subsong: Int32 = 0
@@ -175,15 +232,8 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
         count = min(count + 1, capacity)
     }
 
-    /// Move every snapshot, oldest first, into `other`, leaving this ring
-    /// empty. Does not allocate.
-    mutating func drain(into other: inout SnapshotRing) {
-        copyAll(into: &other)
-        count = 0
-    }
-
     /// Copy every snapshot, oldest first, into `other` (keeping the newest
-    /// if `other` is smaller).
+    /// if `other` is smaller). Does not allocate.
     func copyAll(into other: inout SnapshotRing) {
         precondition(other.channels == channels && other.voicesPerSlot == voicesPerSlot)
         for age in stride(from: count - 1, through: 0, by: -1) {
@@ -199,9 +249,17 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
         }
     }
 
-    /// The newest snapshot stamped at or before `stamp`; the oldest one if
-    /// all are later; nil if empty. Allocates (reader side only).
-    func state(atOrBefore stamp: UInt64, latency: UInt64) -> PlaybackState? {
+    /// Move every snapshot into `other`, leaving this ring empty.
+    mutating func drain(into other: inout SnapshotRing) {
+        copyAll(into: &other)
+        count = 0
+    }
+
+    /// The state at render time `stamp`: the newest snapshot that started
+    /// at or before it (the oldest kept if all are later), extrapolated by
+    /// the time since it started, up to its length. Nil if empty.
+    /// Allocates (reader side only).
+    func state(atRenderTime stamp: UInt64, sampleRate: Int) -> PlaybackState? {
         guard count > 0 else { return nil }
         var chosen = slotIndex(age: count - 1)
         for age in 0..<count {
@@ -209,21 +267,72 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
             if slots[i].stamp <= stamp { chosen = i; break }
         }
         let s = slots[chosen]
+
+        var elapsedFrames = 0.0
+        if s.frames > 0, !s.isPaused, !s.hasEnded, stamp > s.stamp {
+            let seconds = Double(stamp - s.stamp) / HostClock.ticksPerSecond
+            elapsedFrames = min(seconds * Double(sampleRate), Double(s.frames))
+        }
+        let progress = s.frames > 0 ? min(elapsedFrames / Double(s.frames), 0.999_999) : 0
+
         return PlaybackState(
-            hostTime: s.stamp == 0 ? 0 : s.stamp &+ latency,
-            positionSeconds: s.positionSeconds,
+            positionSeconds: s.positionSeconds + elapsedFrames / Double(sampleRate),
             order: Int(s.order),
             pattern: Int(s.pattern),
             row: Int(s.row),
+            tick: Int(s.tick),
+            ticksPerRow: Int(s.ticksPerRow),
+            tickProgress: progress,
             speed: Int(s.speed),
             tempo: s.tempo,
             playingChannels: Int(s.playingChannels),
             subsong: Int(s.subsong),
             channelVU: Array(vuBuffer(chosen)),
-            voices: voiceBuffer(chosen).prefix(Int(s.voiceCount)).map(VoiceState.init),
+            voices: voiceBuffer(chosen).prefix(Int(s.voiceCount)).map {
+                VoiceState($0).advanced(byFrames: elapsedFrames)
+            },
             isPaused: s.isPaused,
             hasEnded: s.hasEnded
         )
+    }
+}
+
+extension VoiceState {
+    /// Extrapolate the play position by `frames` output frames, following
+    /// the loop (including ping-pong). Increment is constant within a tick.
+    func advanced(byFrames frames: Double) -> VoiceState {
+        guard frames > 0, isActive, !flags.contains(.opl), increment > 0 else { return self }
+        var v = self
+        let delta = increment * frames
+        let looping = flags.contains(.loop) || flags.contains(.sustainLoop)
+        let ls = Double(loopStart), le = Double(loopEnd), span = le - ls
+        let backwards = flags.contains(.backwards)
+
+        if looping && span > 0 && position >= ls {
+            if flags.contains(.pingPongLoop) {
+                // Unfold the ping-pong into a 2*span cycle.
+                var u = backwards ? 2 * span - (position - ls) : position - ls
+                u = (u + delta).truncatingRemainder(dividingBy: 2 * span)
+                if u < span {
+                    v.position = ls + u
+                    v.flags.remove(.backwards)
+                } else {
+                    v.position = ls + 2 * span - u
+                    v.flags.insert(.backwards)
+                }
+            } else if backwards {
+                let d = (le - position + delta).truncatingRemainder(dividingBy: span)
+                v.position = le - d
+            } else {
+                let d = (position - ls + delta).truncatingRemainder(dividingBy: span)
+                v.position = ls + d
+            }
+        } else if backwards {
+            v.position = max(0, position - delta)
+        } else {
+            v.position = min(Double(length), position + delta)
+        }
+        return v
     }
 }
 
@@ -233,54 +342,71 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
 /// other threads touch.
 final class PlayerShared: Sendable {
     let commands: Mutex<CommandQueue>
+    let events: Mutex<EventQueue>
     let snapshots: Mutex<SnapshotRing>
     /// Total latency used for lookups (reported + adjustment), in host ticks.
     let latencyTicks = Atomic<UInt64>(0)
     let channels: Int
     let voicesPerSlot: Int
     let sampleRate: Int
-    let sliceFrames: Int
     /// Reported latency and user adjustment, in seconds. Non-real-time only.
     private let latency = Mutex<(reported: Double, adjustment: Double)>((0, 0))
+    private let subscribers = Mutex<(next: Int, continuations: [Int: AsyncStream<PlaybackEvent>.Continuation])>((0, [:]))
 
     static let commandCapacity = 256
+    /// Shared event queue. The pump drains it every few milliseconds, so
+    /// filling it would take the pump being starved for minutes.
+    static let eventCapacity = 8192
+    static let stagingEventCapacity = 1024
 
     /// Largest render callback we plan for. Core Audio typically asks for
     /// 128...1024 frames; 4096 covers large-buffer and low-power cases.
     static let maxCallbackFrames = 4096
+    /// Shortest tick we plan for: 2.5 ms (tempo 1000, the most any format
+    /// allows).
+    static let minTickSeconds = 0.0025
 
-    /// Shared-ring slots needed for lookups `latency` seconds back: the
-    /// latency itself, one maximal callback (a callback publishes all its
-    /// slices at once), and a two-slice pad for rounding.
-    static func historyCapacity(latency: Double, sampleRate: Int, sliceFrames: Int) -> Int {
-        let latencySlices = Int((max(0, latency) * Double(sampleRate) / Double(sliceFrames)).rounded(.up))
-        let callbackSlices = (maxCallbackFrames + sliceFrames - 1) / sliceFrames
-        return latencySlices + callbackSlices + 2
+    static func maxTicks(seconds: Double) -> Int {
+        Int((max(0, seconds) / minTickSeconds).rounded(.up))
     }
 
-    /// Staging-ring slots: two maximal callbacks, so one missed try-lock
-    /// loses nothing.
-    static func stagingCapacity(sliceFrames: Int) -> Int {
-        max(8, 2 * ((maxCallbackFrames + sliceFrames - 1) / sliceFrames))
+    /// Shared-ring slots (one per tick) for lookups `latency` seconds back:
+    /// the ticks in the latency window plus one maximal callback, since a
+    /// callback publishes all its ticks at once, plus a two-slot pad.
+    static func historyCapacity(latency: Double, sampleRate: Int) -> Int {
+        maxTicks(seconds: latency)
+            + maxTicks(seconds: Double(maxCallbackFrames) / Double(sampleRate))
+            + 2
+    }
+
+    /// Staging-ring slots: two maximal callbacks' worth of ticks, so one
+    /// missed try-lock loses nothing.
+    static func stagingCapacity(sampleRate: Int) -> Int {
+        2 * maxTicks(seconds: Double(maxCallbackFrames) / Double(sampleRate)) + 4
     }
 
     /// `initialCapacity` overrides the latency-derived ring size (tests).
-    init(channels: Int, voicesPerSlot: Int, sampleRate: Int, sliceFrames: Int, initialCapacity: Int? = nil) {
+    init(channels: Int, voicesPerSlot: Int, sampleRate: Int, initialCapacity: Int? = nil) {
         self.channels = channels
         self.voicesPerSlot = voicesPerSlot
         self.sampleRate = sampleRate
-        self.sliceFrames = sliceFrames
         commands = Mutex(CommandQueue(capacity: Self.commandCapacity))
-        let capacity = initialCapacity
-            ?? Self.historyCapacity(latency: 0, sampleRate: sampleRate, sliceFrames: sliceFrames)
+        events = Mutex(EventQueue(capacity: Self.eventCapacity))
+        let capacity = initialCapacity ?? Self.historyCapacity(latency: 0, sampleRate: sampleRate)
         snapshots = Mutex(SnapshotRing(capacity: capacity, channels: channels, voicesPerSlot: voicesPerSlot))
     }
+
+    func send(_ command: Command) {
+        _ = commands.withLock { $0.push(command) }
+    }
+
+    // MARK: Latency
 
     var historyCapacity: Int { snapshots.withLock { $0.capacity } }
 
     /// Set the latency the output reports and/or a user adjustment (which
-    /// may be negative). Updates lookups and resizes the shared ring to
-    /// fit. Never called from the render thread: it may allocate.
+    /// may be negative). Updates lookups and event timing, and resizes the
+    /// shared ring to fit. Never called from the render thread.
     func setLatency(reported: Double? = nil, adjustment: Double? = nil) {
         let total = latency.withLock { l -> Double in
             if let reported { l.reported = max(0, reported) }
@@ -289,7 +415,7 @@ final class PlayerShared: Sendable {
         }
         latencyTicks.store(HostClock.ticks(seconds: total), ordering: .relaxed)
 
-        let wanted = Self.historyCapacity(latency: total, sampleRate: sampleRate, sliceFrames: sliceFrames)
+        let wanted = Self.historyCapacity(latency: total, sampleRate: sampleRate)
         guard wanted != historyCapacity else { return }
         // Allocate outside the lock; the render thread only try-locks, so
         // holding the lock for the copy just defers its publish.
@@ -301,42 +427,69 @@ final class PlayerShared: Sendable {
         }
     }
 
-    func send(_ command: Command) {
-        _ = commands.withLock { $0.push(command) }
-    }
+    // MARK: State
 
     /// The state audible at `hostTime`.
     func state(atHostTime hostTime: UInt64) -> PlaybackState {
-        let latency = latencyTicks.load(ordering: .relaxed)
-        let target = hostTime > latency ? hostTime - latency : 0
+        let lat = latencyTicks.load(ordering: .relaxed)
+        let target = hostTime > lat ? hostTime - lat : 0
         // The ring always holds at least the initial snapshot.
-        return snapshots.withLock { $0.state(atOrBefore: target, latency: latency) }!
+        return snapshots.withLock { $0.state(atRenderTime: target, sampleRate: sampleRate) }!
     }
 
-    func events(
-        pollInterval: Duration,
-        now: @escaping @Sendable () -> UInt64
-    ) -> AsyncStream<PlaybackEvent> {
-        AsyncStream { continuation in
-            let task = Task {
-                var lastRow: (Int, Int, Int)? = nil
-                var ended = false
-                while !Task.isCancelled {
-                    let s = self.state(atHostTime: now())
-                    let row = (s.order, s.pattern, s.row)
-                    if lastRow.map({ $0 != row }) ?? true {
-                        lastRow = row
-                        continuation.yield(.row(order: s.order, pattern: s.pattern, row: s.row))
-                    }
-                    if s.hasEnded != ended {
-                        ended = s.hasEnded
-                        if ended { continuation.yield(.ended) }
-                    }
-                    try? await Task.sleep(for: pollInterval)
-                }
-                continuation.finish()
+    // MARK: Events
+
+    func subscribe() -> AsyncStream<PlaybackEvent> {
+        AsyncStream(bufferingPolicy: .unbounded) { continuation in
+            let id = subscribers.withLock { s -> Int in
+                let id = s.next
+                s.next += 1
+                s.continuations[id] = continuation
+                return id
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { [weak self] _ in
+                _ = self?.subscribers.withLock { $0.continuations.removeValue(forKey: id) }
+            }
+        }
+    }
+
+    func finishSubscribers() {
+        let all = subscribers.withLock { s in
+            let c = Array(s.continuations.values)
+            s.continuations.removeAll()
+            return c
+        }
+        for c in all { c.finish() }
+    }
+
+    /// Deliver events as they become audible until cancelled. `now` is the
+    /// host clock (injectable for tests).
+    func runEventPump(now: @Sendable () -> UInt64, maxSleep: Duration = .milliseconds(5)) async {
+        var pending: [RawEvent] = []
+        var head = 0
+        while !Task.isCancelled {
+            events.withLock { q in
+                while let e = q.pop() { pending.append(e) }
+            }
+            let lat = latencyTicks.load(ordering: .relaxed)
+            let t = now()
+            while head < pending.count, pending[head].stamp &+ lat <= t {
+                let event = pending[head].event
+                let targets = subscribers.withLock { Array($0.continuations.values) }
+                for c in targets { c.yield(event) }
+                head += 1
+            }
+            if head > 256 {
+                pending.removeFirst(head)
+                head = 0
+            }
+            var sleep = maxSleep
+            if head < pending.count {
+                let due = pending[head].stamp &+ lat
+                let wait = Duration.nanoseconds(Int64(Double(due > t ? due - t : 0) / HostClock.ticksPerSecond * 1e9))
+                sleep = min(sleep, max(wait, .microseconds(500)))
+            }
+            try? await Task.sleep(for: sleep)
         }
     }
 }
@@ -348,23 +501,32 @@ final class PlayerShared: Sendable {
 final class RealtimeCore {
     let renderer: Renderer
     let shared: PlayerShared
-    let sliceFrames: Int
     private var staging: SnapshotRing
+    private var stagedEvents = EventQueue(capacity: PlayerShared.stagingEventCapacity)
     private let pending: UnsafeMutablePointer<Command>
     private var paused = false
+    private var stopped = false
     private var ended = false
-    private var lastStamp: UInt64 = 0
+    private var started = false
+    private var lastOrder: Int32 = -1
+    private var lastRow: Int32 = -1
+    private var lastSubsong: Int32 = .min
+    /// Events dropped because both event queues were full (should stay 0).
+    private(set) var droppedEvents = 0
 
-    init(renderer: Renderer, shared: PlayerShared, sliceFrames: Int, stagingCapacity: Int = 32) {
-        precondition(sliceFrames > 0)
+    init(renderer: Renderer, shared: PlayerShared, stagingCapacity: Int? = nil) {
         self.renderer = renderer
         self.shared = shared
-        self.sliceFrames = sliceFrames
-        staging = SnapshotRing(capacity: stagingCapacity, channels: renderer.numChannels, voicesPerSlot: shared.voicesPerSlot)
+        staging = SnapshotRing(
+            capacity: stagingCapacity ?? PlayerShared.stagingCapacity(sampleRate: renderer.sampleRate),
+            channels: renderer.numChannels,
+            voicesPerSlot: shared.voicesPerSlot
+        )
         pending = .allocate(capacity: PlayerShared.commandCapacity)
+        lastSubsong = Int32(renderer.module.selectedSubsong)
         // Publish an initial snapshot (stamp 0) so readers always see a state.
-        snapshot(stamp: 0)
-        publish(blocking: true)
+        snapshot(stamp: 0, frames: 0)
+        shared.snapshots.withLock { staging.drain(into: &$0) }
     }
 
     deinit {
@@ -381,63 +543,150 @@ final class RealtimeCore {
         hostTime: UInt64,
         ticksPerFrame: Double
     ) {
-        applyCommands()
+        func stamp(_ offset: Int) -> UInt64 { max(1, hostTime &+ UInt64(Double(offset) * ticksPerFrame)) }
+
+        applyCommands(at: stamp(0))
 
         var done = 0
         while done < frames {
-            let n = min(sliceFrames, frames - done)
-            var produced = 0
-            if !paused && !ended {
-                produced = renderer.render(left: left + done, right: right + done, frameCount: n)
-                if produced < n { ended = true }
+            if paused || ended {
+                (left + done).update(repeating: 0, count: frames - done)
+                (right + done).update(repeating: 0, count: frames - done)
+                break
             }
+            let tick = renderer.module.tickState
+            let startsTick = tick.framesUntilTickEnd == 0
+            // At a tick boundary, render one frame so libopenmpt processes
+            // the new tick; then snapshot it and render the rest of the tick.
+            let n = startsTick ? 1 : min(frames - done, tick.framesUntilTickEnd)
+            let produced = renderer.render(left: left + done, right: right + done, frameCount: n)
             if produced < n {
                 (left + done + produced).update(repeating: 0, count: n - produced)
                 (right + done + produced).update(repeating: 0, count: n - produced)
+                ended = true
+                snapshot(stamp: stamp(done + produced), frames: 0)
+                emit(RawEvent(stamp: stamp(done + produced), kind: .ended))
+            } else if startsTick && !renderer.module.tickState.isFading {
+                tickStarted(stamp: stamp(done + 1))
             }
             done += n
-            if !paused {
-                snapshot(stamp: max(1, hostTime &+ UInt64(Double(done) * ticksPerFrame)))
-            }
         }
-        publish(blocking: false)
+        publish()
     }
 
-    private func applyCommands() {
-        let n = shared.commands.withLockIfAvailable { $0.drain(into: pending) } ?? 0
+    private func tickStarted(stamp: UInt64) {
+        if !started {
+            started = true
+            emit(RawEvent(stamp: stamp, kind: .started))
+        }
+        let t = renderer.module.tickState
+        // The snapshot is taken one frame into the tick; it lasts the rest.
+        snapshot(stamp: stamp, frames: max(0, t.framesPerTick - 1))
+
+        let m = renderer.module
+        let order = Int32(m.currentOrder), row = Int32(m.currentRow), subsong = Int32(m.selectedSubsong)
+        if t.tick == 0 || order != lastOrder || row != lastRow {
+            emit(RawEvent(stamp: stamp, kind: .row, a: order, b: Int32(m.currentPattern), c: row))
+        }
+        if subsong != lastSubsong {
+            emit(RawEvent(stamp: stamp, kind: .subsong, a: subsong))
+        }
+        lastOrder = order
+        lastRow = row
+        lastSubsong = subsong
+    }
+
+    private func applyCommands(at stamp: UInt64) {
+        let n = shared.commands.withLockIfAvailable { q -> Int in
+            var i = 0
+            while let c = q.pop() { (pending + i).initialize(to: c); i += 1 }
+            return i
+        } ?? 0
         guard n > 0 else { return }
+        var changed = false
         for i in 0..<n {
             switch (pending + i).move() {
-            case .seekSeconds(let s): renderer.seek(toSeconds: s); ended = false
-            case .seekOrderRow(let o, let r): renderer.seek(order: o, row: r); ended = false
-            case .selectSubsong(let s): renderer.selectSubsong(s); ended = false
-            case .repeatCount(let c): renderer.setRepeatCount(c)
-            case .renderParameter(let p): renderer.setRenderParameter(p)
-            case .control(let c): renderer.setControl(c)
+            case .seekSeconds(let s):
+                renderer.seek(toSeconds: s)
+                didSeek(at: stamp)
+                changed = true
+            case .seekOrderRow(let o, let r):
+                renderer.seek(order: o, row: r)
+                didSeek(at: stamp)
+                changed = true
+            case .selectSubsong(let s):
+                renderer.selectSubsong(s)
+                ended = false
+                changed = true
+            case .repeatCount(let c):
+                renderer.setRepeatCount(c)
+            case .renderParameter(let p):
+                renderer.setRenderParameter(p)
+            case .control(let c):
+                renderer.setControl(c)
             case .paused(let p):
-                if p != paused {
-                    paused = p
-                    // Record the pause so readers see it.
-                    snapshot(stamp: nil)
+                if p && !paused {
+                    paused = true
+                    emit(RawEvent(stamp: stamp, kind: .paused))
+                    changed = true
+                } else if !p && paused {
+                    paused = false
+                    if stopped {
+                        stopped = false
+                        started = false  // the next tick emits .started
+                    } else {
+                        emit(RawEvent(stamp: stamp, kind: .resumed))
+                    }
+                    changed = true
+                }
+            case .stop:
+                if !stopped {
+                    paused = true
+                    stopped = true
+                    renderer.seek(toSeconds: 0)
+                    ended = false
+                    lastOrder = -1
+                    lastRow = -1
+                    emit(RawEvent(stamp: stamp, kind: .stopped))
+                    changed = true
                 }
             }
         }
+        if changed {
+            // Make the new state visible right away; it lasts until the
+            // next tick snapshot, so it is not extrapolated.
+            snapshot(stamp: stamp, frames: 0)
+        }
     }
 
-    /// Stage a snapshot of the module's current state. `stamp: nil` reuses
-    /// the newest stamp.
-    private func snapshot(stamp: UInt64?) {
+    private func didSeek(at stamp: UInt64) {
+        ended = false
+        let m = renderer.module
+        lastOrder = -1
+        lastRow = -1
+        emit(RawEvent(stamp: stamp, kind: .seeked,
+                      a: Int32(m.currentOrder), b: Int32(m.currentRow), seconds: m.positionSeconds))
+    }
+
+    private func emit(_ event: RawEvent) {
+        if !stagedEvents.push(event) { droppedEvents += 1 }
+    }
+
+    /// Stage a snapshot of the module's current state.
+    private func snapshot(stamp: UInt64, frames: Int) {
         let module = renderer.module
+        let tick = module.tickState
         let paused = self.paused, ended = self.ended
-        let stamp = stamp ?? lastStamp
-        lastStamp = stamp
         staging.append { s, vu, voices in
             s.stamp = stamp
+            s.frames = Int32(clamping: frames)
             s.positionSeconds = module.positionSeconds
             s.tempo = module.currentTempo
             s.order = Int32(module.currentOrder)
             s.pattern = Int32(module.currentPattern)
             s.row = Int32(module.currentRow)
+            s.tick = Int32(tick.tick)
+            s.ticksPerRow = Int32(tick.ticksPerRow)
             s.speed = Int32(module.currentSpeed)
             s.playingChannels = Int32(module.currentPlayingChannels)
             s.subsong = Int32(module.selectedSubsong)
@@ -450,11 +699,10 @@ final class RealtimeCore {
         }
     }
 
-    private func publish(blocking: Bool) {
-        if blocking {
-            shared.snapshots.withLock { staging.drain(into: &$0) }
-        } else {
-            _ = shared.snapshots.withLockIfAvailable { staging.drain(into: &$0) }
+    private func publish() {
+        _ = shared.snapshots.withLockIfAvailable { staging.drain(into: &$0) }
+        if !stagedEvents.isEmpty {
+            _ = shared.events.withLockIfAvailable { stagedEvents.move(into: &$0) }
         }
     }
 }

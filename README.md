@@ -47,14 +47,7 @@ directory and a handful of unrelated tool files are excluded via
 - `patches/01-pluginmanager-dmo-guard.patch` — wraps the DMO plugin table
   entries in `PluginManager.cpp` with `#if defined(MPT_WITH_DMO)` so the
   table doesn't reference factory functions that aren't built on macOS.
-- `patches/02-voice-state.patch` — adds `libopenmpt_voice_state.h`:
-  `openmpt_module_get_voice_states()` copies each mixer voice
-  (`CSoundFile::m_PlayState.Chn[]`) into a flat struct, plus
-  `openmpt_module_get_pitch_mode()` and `openmpt_module_get_max_voices()`.
-  The implementation is a new file, `libopenmpt_voice_state.cpp`; existing
-  upstream files only gain declarations (`libopenmpt_impl.hpp`) and three C
-  wrappers (`libopenmpt_c.cpp`). Nothing under `soundlib/` changes, so it
-  should survive upstream updates with at most a rebase of those two hunks.
+- `patches/02-voice-state.patch` — adds `libopenmpt_voice_state.h`: `openmpt_module_get_voice_states()` copies each mixer voice (`CSoundFile::m_PlayState.Chn[]`) into a flat struct, plus `openmpt_module_get_pitch_mode()`, `openmpt_module_get_max_voices()` and `openmpt_module_get_tick_state()` (frames left in the current tick, frames per tick, tick, ticks per row, fade-out flag). The implementation is a new file, `libopenmpt_voice_state.cpp`; existing upstream files only gain declarations (`libopenmpt_impl.hpp`), four C wrappers (`libopenmpt_c.cpp`) and one read-only accessor in `soundlib/PlayState.h` (`RemainingTickSamples()`), so it should survive upstream updates with at most a rebase of those hunks.
 
 ## Building
 
@@ -102,29 +95,25 @@ player.setControl(.emulateAmiga(true))
 player.pause()
 ```
 
-How it works:
+Three consumers, three mechanisms:
 
-- Control calls enqueue a command; the render callback drains the queue
-  with a try-lock, so the audio thread never blocks or allocates.
-- The render callback renders in slices (`sliceFrames`, default 256) and
-  stores a host-time-stamped `PlaybackState` after each slice.
-- `player.state(atMediaTime:)` / `state(atHostTime:)` return the snapshot
-  that is *audible* at that time, compensating for the output's presentation
-  latency. `player.state` means now.
-- History is sized from the output's reported latency (re-read it with
-  `updatePresentationLatency(from:)` after route changes) plus one render
-  callback. Reported latencies can be wrong, especially over Bluetooth;
-  `setLatencyAdjustment(_:)` adds a user A/V-sync calibration.
-- `player.events()` is an `AsyncStream` of row changes and end of song, as
-  they become audible, delivered off the audio thread.
+- **Audio** pulls through the source node. Control calls enqueue a command; the render callback drains the queue with a try-lock, so the audio thread never blocks or allocates.
+- **UI** polls `player.state` whenever it draws. It is the state that is *audible now*: latency compensation and host timestamps are handled internally.
+- **App logic** reads `player.events`, an `AsyncStream<PlaybackEvent>`: `.started`, `.paused`, `.resumed`, `.stopped`, `.seeked`, `.row(order:pattern:row:)`, `.subsongChanged`, `.ended`. Events arrive when they become audible, in order, and are never dropped, even if nobody polls `state`. Each read of `events` is a new subscription.
+
+Under the hood the render callback splits its buffer at libopenmpt tick boundaries (which doesn't change the audio; a test checks it's bit-identical) and stores one snapshot per tick. `state` picks the snapshot audible now and extrapolates the playhead (`positionSeconds`, `tickProgress`, voice sample positions) within the tick.
+
+The snapshot ring is sized in ticks from the output's reported latency plus one maximum-size render callback. Re-read the latency with `updatePresentationLatency(from:)` after route changes. Reported latencies can be wrong, especially over Bluetooth; `setLatencyAdjustment(_:)` adds a user A/V-sync calibration.
 
 ```swift
 // In a display-link or TimelineView tick:
-let s = player.state(atMediaTime: link.targetTimestamp)
-drawPattern(order: s.order, row: s.row, vu: s.channelVU)
+let s = player.state
+drawPattern(order: s.order, row: s.row, tick: s.tick, vu: s.channelVU)
 
-// Or react to rows:
-for await case let .row(order, pattern, row) in player.events() { … }
+// App logic:
+for await event in player.events {
+    if case .ended = event { showNextSong() }
+}
 ```
 
 ### Voice state
@@ -140,7 +129,7 @@ for MOD/S3M-style files, `.linearPeriods`, `.frequencies`). For an
 Amiga-style view, `3_546_895 / frequency` gives the PAL Paula period for any
 format.
 
-Capture costs one small copy per slice. Limit or disable it with
+Capture costs one small copy per tick. Limit or disable it with
 `Player(url:backgroundVoices:)` (`nil` turns it off).
 
 ### Module info
@@ -184,7 +173,7 @@ interrupt.
 
 ## Caveats
 
-- Voice state comes from `patches/02-voice-state.patch`, not upstream
+- Voice and tick state come from `patches/02-voice-state.patch`, not upstream
   libopenmpt. Sample *data* (waveforms) is not exposed yet.
 - Per-tracker quirk selection is auto-detected from the file and cannot be
   overridden — which is almost always what you want.

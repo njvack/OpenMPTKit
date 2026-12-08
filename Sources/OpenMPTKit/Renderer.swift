@@ -46,14 +46,18 @@ public final class Renderer {
 
     public func setControl(_ control: Module.Control) { module.setControl(control) }
 
-    /// Current state, read directly from the module. `hostTime` is 0.
+    /// Current state, read directly from the module (not extrapolated).
     public var state: PlaybackState {
-        PlaybackState(
-            hostTime: 0,
+        let tick = module.tickState
+        return PlaybackState(
             positionSeconds: module.positionSeconds,
             order: module.currentOrder,
             pattern: module.currentPattern,
             row: module.currentRow,
+            tick: tick.tick,
+            ticksPerRow: tick.ticksPerRow,
+            tickProgress: tick.framesPerTick > 0
+                ? Double(tick.framesPerTick - tick.framesUntilTickEnd) / Double(tick.framesPerTick) : 0,
             speed: module.currentSpeed,
             tempo: module.currentTempo,
             playingChannels: module.currentPlayingChannels,

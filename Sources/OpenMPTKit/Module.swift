@@ -204,6 +204,35 @@ public final class Module {
 
     // MARK: - Voice state (OpenMPTKit patch)
 
+    /// Where rendering is within the current tick. libopenmpt never mixes
+    /// across a tick boundary in one chunk, so rendering exactly
+    /// `framesUntilTickEnd` frames stops on a boundary without changing the
+    /// audio.
+    public struct TickState: Sendable, Hashable {
+        /// Frames left in the current tick; 0 means the next render starts
+        /// a new tick.
+        public var framesUntilTickEnd: Int
+        public var framesPerTick: Int
+        /// Tick within the current row, 0-based.
+        public var tick: Int
+        /// Ticks on the current row, including pattern delays.
+        public var ticksPerRow: Int
+        /// Rendering the fade-out after the song ended, not a real tick.
+        public var isFading: Bool
+    }
+
+    public var tickState: TickState {
+        var raw = openmpt_tick_state()
+        _ = openmpt_module_get_tick_state(handle, &raw)
+        return TickState(
+            framesUntilTickEnd: Int(raw.frames_until_tick_end),
+            framesPerTick: Int(raw.frames_per_tick),
+            tick: Int(raw.tick),
+            ticksPerRow: Int(raw.ticks_per_row),
+            isFading: raw.fading != 0
+        )
+    }
+
     /// Maximum number of mixer voices (pattern channels plus background).
     public var maxVoices: Int { Int(openmpt_module_get_max_voices(handle)) }
 

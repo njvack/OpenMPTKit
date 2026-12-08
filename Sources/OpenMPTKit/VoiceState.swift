@@ -12,7 +12,7 @@ public enum PitchMode: Int, Sendable, Hashable {
     case frequencies = 2
 }
 
-/// One voice of libopenmpt's mixer at the end of a render slice.
+/// One voice of libopenmpt's mixer, as captured at the start of a tick.
 ///
 /// There is one voice per pattern channel, in channel order, followed by any
 /// active NNA background voices (IT/MPTM/XM instruments). The values are

@@ -1093,6 +1093,19 @@ int32_t openmpt_module_get_max_voices( openmpt_module * mod ) {
 	}
 	return 0;
 }
+int openmpt_module_get_tick_state( openmpt_module * mod, openmpt_tick_state * state ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		if ( !state ) {
+			return 0;
+		}
+		mod->impl->get_tick_state( *state );
+		return 1;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
 int32_t openmpt_module_get_pitch_mode( openmpt_module * mod ) {
 	try {
 		openmpt::interface::check_soundfile( mod );
