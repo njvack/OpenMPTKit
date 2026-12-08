@@ -4,25 +4,31 @@ A Swift wrapper around a vendored copy of [libopenmpt](https://lib.openmpt.org/)
 the OpenMPT tracker engine extracted as a library. Plays MOD, S3M, XM, IT, MTM,
 FC and ~30 other formats with the same correctness OpenMPT itself ships.
 
-This package is the "play my collection well" half of SwiftMod. The hand-rolled
-[`SwiftModCore`](../SwiftMod) engine in the sibling `src/SwiftMod/` package
-stays the learning project; OpenMPTKit is what the actual app uses for
-playback. See [`../../VENDORED_LIBOPENMPT_IDEAS.md`](../../VENDORED_LIBOPENMPT_IDEAS.md)
-for the design rationale.
+It is the playback engine for [Sequence93](https://github.com/njvack/Sequence93),
+and adds what libopenmpt's C API leaves out for visualization: per-voice mixer
+state and tick timing, via a small local patch.
+
+Docs:
+
+- [`docs/design.md`](docs/design.md) — why libopenmpt, how it's vendored, what
+  the C API offers, and how the voice-state patch works
+- [`docs/tracker-primer.md`](docs/tracker-primer.md) — orders, patterns, ticks,
+  periods, voices: the vocabulary behind `PlaybackState` and `VoiceState`
 
 ## Layout
 
 ```
-src/OpenMPTKit/
-  Package.swift
-  Sources/
-    Clibopenmpt/       Vendored libopenmpt C++ source + C API headers
-      swift/           module.modulemap exposing libopenmpt.h to Swift
-    OpenMPTKit/        Swift wrapper (Module type)
-    mptinfo/           CLI: dump module metadata
-    mptplay/           CLI: play a module via AVAudioEngine
-  Tests/OpenMPTKitTests/
-  patches/             Local patches applied to the vendored source
+Package.swift
+Sources/
+  Clibopenmpt/         Vendored libopenmpt C++ source + C API headers
+    swift/             module.modulemap exposing libopenmpt.h to Swift
+  OpenMPTKit/          Swift wrapper (Player, ModuleInfo, Renderer, Module)
+  mptinfo/             CLI: dump module metadata
+  mptplay/             CLI: play a module via AVAudioEngine
+Tests/OpenMPTKitTests/
+patches/               Local patches applied to the vendored source
+scripts/               update-libopenmpt.sh
+docs/                  Design notes and tracker primer
 ```
 
 `Clibopenmpt` is compiled from source as a SwiftPM C++ target
