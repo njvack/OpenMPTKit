@@ -1,3 +1,4 @@
+import Clibopenmpt
 import Synchronization
 #if canImport(Darwin)
 import Darwin
@@ -96,7 +97,8 @@ struct CommandQueue: ~Copyable, @unchecked Sendable {
 
 // MARK: - Snapshots
 
-/// Trivial (POD) part of a snapshot; VU levels live in a parallel buffer.
+/// Trivial (POD) part of a snapshot; VU levels and voices live in parallel
+/// buffers.
 struct Snapshot {
     var stamp: UInt64 = 0
     var positionSeconds: Double = 0
@@ -107,6 +109,7 @@ struct Snapshot {
     var speed: Int32 = 0
     var playingChannels: Int32 = 0
     var subsong: Int32 = 0
+    var voiceCount: Int32 = 0
     var isPaused = false
     var hasEnded = false
 }
@@ -116,26 +119,35 @@ struct Snapshot {
 struct SnapshotRing: ~Copyable, @unchecked Sendable {
     let capacity: Int
     let channels: Int
+    /// Voice entries stored per snapshot (0 disables voice capture).
+    let voicesPerSlot: Int
     private let slots: UnsafeMutablePointer<Snapshot>
     private let vu: UnsafeMutablePointer<ChannelVU>
+    private let voices: UnsafeMutablePointer<openmpt_voice_state>
     /// Number of valid snapshots (≤ capacity).
     private(set) var count = 0
     /// Slot the next append writes to.
     private var next = 0
 
-    init(capacity: Int, channels: Int) {
+    init(capacity: Int, channels: Int, voicesPerSlot: Int) {
         precondition(capacity > 0)
         self.capacity = capacity
         self.channels = channels
+        self.voicesPerSlot = voicesPerSlot
         slots = .allocate(capacity: capacity)
         slots.initialize(repeating: Snapshot(), count: capacity)
-        vu = .allocate(capacity: max(1, capacity * channels))
-        vu.initialize(repeating: .zero, count: max(1, capacity * channels))
+        let vuCount = max(1, capacity * channels)
+        vu = .allocate(capacity: vuCount)
+        vu.initialize(repeating: .zero, count: vuCount)
+        let voiceCount = max(1, capacity * voicesPerSlot)
+        voices = .allocate(capacity: voiceCount)
+        voices.initialize(repeating: openmpt_voice_state(), count: voiceCount)
     }
 
     deinit {
         slots.deallocate()
         vu.deallocate()
+        voices.deallocate()
     }
 
     private func slotIndex(age: Int) -> Int {
@@ -143,10 +155,22 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
         (next - 1 - age + capacity * 2) % capacity
     }
 
-    /// Reserve the next slot and let `fill` write it in place.
-    mutating func append(_ fill: (inout Snapshot, UnsafeMutableBufferPointer<ChannelVU>) -> Void) {
+    private func vuBuffer(_ i: Int) -> UnsafeMutableBufferPointer<ChannelVU> {
+        UnsafeMutableBufferPointer(start: vu + i * channels, count: channels)
+    }
+
+    private func voiceBuffer(_ i: Int) -> UnsafeMutableBufferPointer<openmpt_voice_state> {
+        UnsafeMutableBufferPointer(start: voices + i * voicesPerSlot, count: voicesPerSlot)
+    }
+
+    /// Reserve the next slot and let `fill` write it in place. `fill` must
+    /// set `voiceCount` to the number of voice entries it wrote.
+    mutating func append(
+        _ fill: (inout Snapshot, UnsafeMutableBufferPointer<ChannelVU>, UnsafeMutableBufferPointer<openmpt_voice_state>) -> Void
+    ) {
         let i = next
-        fill(&slots[i], UnsafeMutableBufferPointer(start: vu + i * channels, count: channels))
+        fill(&slots[i], vuBuffer(i), voiceBuffer(i))
+        slots[i].voiceCount = min(max(0, slots[i].voiceCount), Int32(voicesPerSlot))
         next = (next + 1) % capacity
         count = min(count + 1, capacity)
     }
@@ -154,14 +178,16 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
     /// Move every snapshot, oldest first, into `other`, leaving this ring
     /// empty. Does not allocate.
     mutating func drain(into other: inout SnapshotRing) {
-        precondition(other.channels == channels)
+        precondition(other.channels == channels && other.voicesPerSlot == voicesPerSlot)
         for age in stride(from: count - 1, through: 0, by: -1) {
             let i = slotIndex(age: age)
             let src = slots[i]
             let srcVU = vu + i * channels
-            other.append { s, dst in
+            let srcVoices = voices + i * voicesPerSlot
+            other.append { s, dstVU, dstVoices in
                 s = src
-                if let base = dst.baseAddress { base.update(from: srcVU, count: channels) }
+                if let base = dstVU.baseAddress { base.update(from: srcVU, count: channels) }
+                if let base = dstVoices.baseAddress { base.update(from: srcVoices, count: Int(src.voiceCount)) }
             }
         }
         count = 0
@@ -187,7 +213,8 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
             tempo: s.tempo,
             playingChannels: Int(s.playingChannels),
             subsong: Int(s.subsong),
-            channelVU: Array(UnsafeBufferPointer(start: vu + chosen * channels, count: channels)),
+            channelVU: Array(vuBuffer(chosen)),
+            voices: voiceBuffer(chosen).prefix(Int(s.voiceCount)).map(VoiceState.init),
             isPaused: s.isPaused,
             hasEnded: s.hasEnded
         )
@@ -206,10 +233,13 @@ final class PlayerShared: Sendable {
 
     static let commandCapacity = 256
 
-    init(channels: Int, snapshotCapacity: Int) {
+    let voicesPerSlot: Int
+
+    init(channels: Int, snapshotCapacity: Int, voicesPerSlot: Int) {
         self.channels = channels
+        self.voicesPerSlot = voicesPerSlot
         commands = Mutex(CommandQueue(capacity: Self.commandCapacity))
-        snapshots = Mutex(SnapshotRing(capacity: snapshotCapacity, channels: channels))
+        snapshots = Mutex(SnapshotRing(capacity: snapshotCapacity, channels: channels, voicesPerSlot: voicesPerSlot))
     }
 
     func send(_ command: Command) {
@@ -271,7 +301,7 @@ final class RealtimeCore {
         self.renderer = renderer
         self.shared = shared
         self.sliceFrames = sliceFrames
-        staging = SnapshotRing(capacity: stagingCapacity, channels: renderer.numChannels)
+        staging = SnapshotRing(capacity: stagingCapacity, channels: renderer.numChannels, voicesPerSlot: shared.voicesPerSlot)
         pending = .allocate(capacity: PlayerShared.commandCapacity)
         // Publish an initial snapshot (stamp 0) so readers always see a state.
         snapshot(stamp: 0)
@@ -342,7 +372,7 @@ final class RealtimeCore {
         let paused = self.paused, ended = self.ended
         let stamp = stamp ?? lastStamp
         lastStamp = stamp
-        staging.append { s, vu in
+        staging.append { s, vu, voices in
             s.stamp = stamp
             s.positionSeconds = module.positionSeconds
             s.tempo = module.currentTempo
@@ -357,6 +387,7 @@ final class RealtimeCore {
             for c in 0..<vu.count {
                 vu[c] = ChannelVU(left: module.channelVULeft(c), right: module.channelVURight(c))
             }
+            s.voiceCount = voices.isEmpty ? 0 : Int32(module.voiceStates(into: voices))
         }
     }
 

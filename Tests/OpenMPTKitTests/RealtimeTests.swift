@@ -17,7 +17,7 @@ private struct Harness {
 
     init(sliceFrames: Int = 256, bufferFrames: Int = 1024) throws {
         let renderer = Renderer(module: try Module(data: Fixtures.modData), sampleRate: 48_000)
-        shared = PlayerShared(channels: renderer.numChannels, snapshotCapacity: 256)
+        shared = PlayerShared(channels: renderer.numChannels, snapshotCapacity: 256, voicesPerSlot: renderer.numChannels + 16)
         core = RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames)
         left = Array(repeating: 0, count: bufferFrames)
         right = Array(repeating: 0, count: bufferFrames)

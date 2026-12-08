@@ -36,17 +36,42 @@ public final class Player: Sendable {
     ///     the output runs at a different rate.
     ///   - sliceFrames: Granularity of state snapshots. Smaller values give
     ///     finer-grained visuals at slightly higher CPU cost.
-    public convenience init(url: URL, sampleRate: Int = 48_000, sliceFrames: Int = 256) throws {
-        try self.init(data: try Data(contentsOf: url), sampleRate: sampleRate, sliceFrames: sliceFrames)
+    ///   - backgroundVoices: How many active NNA background voices to
+    ///     capture per snapshot, on top of one voice per pattern channel.
+    ///     Pass `nil` to disable voice capture entirely.
+    public convenience init(
+        url: URL,
+        sampleRate: Int = 48_000,
+        sliceFrames: Int = 256,
+        backgroundVoices: Int? = 64
+    ) throws {
+        try self.init(
+            data: try Data(contentsOf: url),
+            sampleRate: sampleRate,
+            sliceFrames: sliceFrames,
+            backgroundVoices: backgroundVoices
+        )
     }
 
-    public init(data: Data, sampleRate: Int = 48_000, sliceFrames: Int = 256) throws {
+    public init(
+        data: Data,
+        sampleRate: Int = 48_000,
+        sliceFrames: Int = 256,
+        backgroundVoices: Int? = 64
+    ) throws {
         info = try ModuleInfo(data: data)
         self.sampleRate = sampleRate
         let renderer = Renderer(module: try Module(data: data), sampleRate: sampleRate)
         // Keep ~1 s of history so latency compensation always finds a match.
         let capacity = max(64, sampleRate / sliceFrames + 16)
-        let shared = PlayerShared(channels: renderer.numChannels, snapshotCapacity: capacity)
+        let voicesPerSlot = backgroundVoices.map {
+            min(renderer.numChannels + max(0, $0), renderer.module.maxVoices)
+        } ?? 0
+        let shared = PlayerShared(
+            channels: renderer.numChannels,
+            snapshotCapacity: capacity,
+            voicesPerSlot: voicesPerSlot
+        )
         self.shared = shared
         core = CoreBox(RealtimeCore(renderer: renderer, shared: shared, sliceFrames: sliceFrames))
     }

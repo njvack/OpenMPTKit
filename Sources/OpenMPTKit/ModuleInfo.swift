@@ -29,6 +29,8 @@ public final class ModuleInfo: Sendable {
     public let numPatterns: Int
     /// Duration of the default subsong, in seconds.
     public let durationSeconds: Double
+    /// How to interpret `VoiceState.period` for this module.
+    public let pitchMode: PitchMode
 
     private let module: Mutex<Module>
 
@@ -56,6 +58,7 @@ public final class ModuleInfo: Sendable {
         orders = (0..<module.numOrders).map { module.patternForOrder($0) }
         numPatterns = module.numPatterns
         durationSeconds = module.durationSeconds
+        pitchMode = module.pitchMode
         self.module = Mutex(module)
     }
 

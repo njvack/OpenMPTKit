@@ -1,0 +1,324 @@
+Expose per-voice mixer state (OpenMPTKit extension).
+
+Adds openmpt_module_get_voice_states(), openmpt_module_get_max_voices() and
+openmpt_module_get_pitch_mode(), declared in the new header
+libopenmpt/libopenmpt_voice_state.h. They copy fields of
+CSoundFile::m_PlayState.Chn[] (ModChannel) into a flat POD struct:
+sample/instrument, position and increment, playback frequency, raw period,
+loop points, volumes, panning, envelope positions and flags. One entry per
+pattern channel, then each active NNA background voice.
+
+Touches upstream files only minimally: a forward declaration and three
+method declarations in libopenmpt_impl.hpp, and three C wrappers plus an
+include in libopenmpt_c.cpp. The implementation lives in the new file
+libopenmpt/libopenmpt_voice_state.cpp. Nothing under soundlib/ changes.
+
+diff --git a/libopenmpt/libopenmpt_c.cpp b/libopenmpt/libopenmpt_c.cpp
+index 99a8580..0c7728c 100644
+--- a/libopenmpt/libopenmpt_c.cpp
++++ b/libopenmpt/libopenmpt_c.cpp
+@@ -16,6 +16,7 @@
+ #include "libopenmpt_internal.h"
+ #include "libopenmpt.h"
+ #include "libopenmpt_ext.h"
++#include "libopenmpt_voice_state.h"
+ 
+ #include "libopenmpt_impl.hpp"
+ #include "libopenmpt_ext_impl.hpp"
+@@ -1083,6 +1084,33 @@ float openmpt_module_get_current_channel_vu_right( openmpt_module * mod, int32_t
+ 	}
+ 	return 0.0;
+ }
++int32_t openmpt_module_get_max_voices( openmpt_module * mod ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		return mod->impl->get_max_voices();
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
++int32_t openmpt_module_get_pitch_mode( openmpt_module * mod ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		return mod->impl->get_pitch_mode();
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
++int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		return mod->impl->get_voice_states( states, capacity );
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
+ float openmpt_module_get_current_channel_vu_rear_left( openmpt_module * mod, int32_t channel ) {
+ 	try {
+ 		openmpt::interface::check_soundfile( mod );
+diff --git a/libopenmpt/libopenmpt_impl.hpp b/libopenmpt/libopenmpt_impl.hpp
+index dab6981..374850d 100644
+--- a/libopenmpt/libopenmpt_impl.hpp
++++ b/libopenmpt/libopenmpt_impl.hpp
+@@ -56,6 +56,8 @@ class CSoundFile;
+ struct DithersWrapperOpenMPT;
+ } // namespace OpenMPT
+ 
++struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
++
+ namespace openmpt {
+ 
+ namespace version {
+@@ -238,6 +240,10 @@ public:
+ 	float get_current_channel_vu_right( std::int32_t channel ) const;
+ 	float get_current_channel_vu_rear_left( std::int32_t channel ) const;
+ 	float get_current_channel_vu_rear_right( std::int32_t channel ) const;
++	// OpenMPTKit voice-state extension, see libopenmpt_voice_state.cpp
++	std::int32_t get_max_voices() const;
++	std::int32_t get_pitch_mode() const;
++	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
+ 	std::int32_t get_num_subsongs() const;
+ 	std::int32_t get_num_channels() const;
+ 	std::int32_t get_num_orders() const;
+diff --git a/libopenmpt/libopenmpt_voice_state.cpp b/libopenmpt/libopenmpt_voice_state.cpp
+new file mode 100644
+index 0000000..cac0a9c
+--- /dev/null
++++ b/libopenmpt/libopenmpt_voice_state.cpp
+@@ -0,0 +1,130 @@
++/*
++ * libopenmpt_voice_state.cpp
++ * --------------------------
++ * Purpose: OpenMPTKit extension: module_impl voice-state accessors.
++ *          The C entry points live in libopenmpt_c.cpp.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit.
++ * License: BSD (see LICENSE)
++ */
++
++#include "common/stdafx.h"
++
++#include "libopenmpt_internal.h"
++#include "libopenmpt.hpp"
++#include "libopenmpt_voice_state.h"
++
++#include "libopenmpt_impl.hpp"
++
++#include "soundlib/Sndfile.h"
++
++#include <algorithm>
++
++namespace openmpt {
++
++std::int32_t module_impl::get_max_voices() const {
++	return OpenMPT::MAX_CHANNELS;
++}
++
++std::int32_t module_impl::get_pitch_mode() const {
++	if ( m_sndFile->PeriodsAreFrequencies() ) {
++		return OPENMPT_PITCH_MODE_FREQUENCIES;
++	}
++	if ( m_sndFile->m_SongFlags[ OpenMPT::SONG_LINEARSLIDES ] ) {
++		return OPENMPT_PITCH_MODE_LINEAR_PERIODS;
++	}
++	return OPENMPT_PITCH_MODE_AMIGA_PERIODS;
++}
++
++static void fill_voice_state( const OpenMPT::CSoundFile & sndFile, OpenMPT::CHANNELINDEX slot, openmpt_voice_state & out ) {
++	using namespace OpenMPT;
++	const ModChannel & chn = sndFile.m_PlayState.Chn[ slot ];
++	const CHANNELINDEX numChannels = sndFile.GetNumChannels();
++
++	out = openmpt_voice_state{};
++	out.slot = slot;
++	if ( slot < numChannels ) {
++		out.channel = slot;
++	} else if ( chn.nMasterChn > 0 && chn.nMasterChn <= numChannels ) {
++		out.channel = chn.nMasterChn - 1;
++	} else {
++		out.channel = -1;
++	}
++
++	const bool opl = chn.dwFlags[ CHN_ADLIB ];
++	const bool active = ( chn.pCurrentSample != nullptr && chn.nLength > 0 ) || opl;
++	int32_t flags = 0;
++	if ( active ) flags |= OPENMPT_VOICE_ACTIVE;
++	if ( slot >= numChannels ) flags |= OPENMPT_VOICE_BACKGROUND;
++	if ( chn.dwFlags[ CHN_LOOP ] ) flags |= OPENMPT_VOICE_LOOP;
++	if ( chn.dwFlags[ CHN_PINGPONGLOOP ] ) flags |= OPENMPT_VOICE_PINGPONG_LOOP;
++	if ( chn.dwFlags[ CHN_SUSTAINLOOP ] && !chn.dwFlags[ CHN_KEYOFF ] ) flags |= OPENMPT_VOICE_SUSTAIN_LOOP;
++	if ( chn.dwFlags[ CHN_PINGPONGFLAG ] ) flags |= OPENMPT_VOICE_BACKWARDS;
++	if ( chn.dwFlags[ CHN_16BIT ] ) flags |= OPENMPT_VOICE_16BIT;
++	if ( chn.dwFlags[ CHN_STEREO ] ) flags |= OPENMPT_VOICE_STEREO;
++	if ( chn.dwFlags[ CHN_MUTE ] ) flags |= OPENMPT_VOICE_MUTED;
++	if ( opl ) flags |= OPENMPT_VOICE_OPL;
++	if ( chn.dwFlags[ CHN_KEYOFF ] ) flags |= OPENMPT_VOICE_KEY_OFF;
++	if ( chn.dwFlags[ CHN_NOTEFADE ] ) flags |= OPENMPT_VOICE_NOTE_FADE;
++	if ( chn.dwFlags[ CHN_SURROUND ] ) flags |= OPENMPT_VOICE_SURROUND;
++	if ( chn.dwFlags[ CHN_FILTER ] ) flags |= OPENMPT_VOICE_FILTER;
++	if ( chn.dwFlags[ CHN_AMIGAFILTER ] ) flags |= OPENMPT_VOICE_AMIGA_FILTER;
++	out.flags = flags;
++
++	if ( chn.pModSample != nullptr ) {
++		const std::ptrdiff_t index = chn.pModSample - &sndFile.GetSample( 0 );
++		if ( index > 0 && index <= sndFile.GetNumSamples() ) {
++			out.sample = static_cast<int32_t>( index );
++			out.sample_length = static_cast<int32_t>( chn.pModSample->nLength );
++		}
++	}
++	if ( chn.pModInstrument != nullptr ) {
++		const INSTRUMENTINDEX numInstruments = sndFile.GetNumInstruments();
++		for ( INSTRUMENTINDEX i = 1; i <= numInstruments; ++i ) {
++			if ( sndFile.Instruments[ i ] == chn.pModInstrument ) {
++				out.instrument = i;
++				break;
++			}
++		}
++	}
++	out.note = ( chn.nNote >= NOTE_MIN && chn.nNote <= NOTE_MAX ) ? chn.nNote : 0;
++	out.period = chn.nPeriod;
++	out.length = static_cast<int32_t>( chn.nLength );
++	out.loop_start = static_cast<int32_t>( chn.nLoopStart );
++	out.loop_end = static_cast<int32_t>( chn.nLoopEnd );
++	out.volume = chn.nVolume;
++	out.final_volume = chn.nRealVolume;
++	out.panning = chn.nPan;
++	out.final_panning = chn.nRealPan;
++	out.channel_volume = chn.nGlobalVol;
++	out.fadeout = chn.nFadeOutVol;
++	out.volume_envelope_position = chn.VolEnv.nEnvPosition;
++	out.panning_envelope_position = chn.PanEnv.nEnvPosition;
++	out.pitch_envelope_position = chn.PitchEnv.nEnvPosition;
++	out.position = chn.position.ToDouble();
++	out.increment = chn.increment.ToDouble();
++	out.frequency = out.increment * static_cast<double>( sndFile.GetSampleRate() );
++	out.left_gain = static_cast<float>( chn.leftVol ) * ( 1.0f / 4096.0f );
++	out.right_gain = static_cast<float>( chn.rightVol ) * ( 1.0f / 4096.0f );
++	out.vu_left = chn.nLeftVU * ( 1.0f / 128.0f );
++	out.vu_right = chn.nRightVU * ( 1.0f / 128.0f );
++}
++
++std::int32_t module_impl::get_voice_states( openmpt_voice_state * states, std::int32_t capacity ) const {
++	if ( !states || capacity <= 0 ) {
++		return 0;
++	}
++	const OpenMPT::CHANNELINDEX numChannels = m_sndFile->GetNumChannels();
++	std::int32_t written = 0;
++	for ( OpenMPT::CHANNELINDEX slot = 0; slot < numChannels && written < capacity; ++slot ) {
++		fill_voice_state( *m_sndFile, slot, states[ written++ ] );
++	}
++	for ( OpenMPT::CHANNELINDEX slot = numChannels; slot < OpenMPT::MAX_CHANNELS && written < capacity; ++slot ) {
++		const OpenMPT::ModChannel & chn = m_sndFile->m_PlayState.Chn[ slot ];
++		if ( ( chn.pCurrentSample != nullptr && chn.nLength > 0 ) || chn.dwFlags[ OpenMPT::CHN_ADLIB ] ) {
++			fill_voice_state( *m_sndFile, slot, states[ written++ ] );
++		}
++	}
++	return written;
++}
++
++} // namespace openmpt
+diff --git a/libopenmpt/libopenmpt_voice_state.h b/libopenmpt/libopenmpt_voice_state.h
+new file mode 100644
+index 0000000..7e0f987
+--- /dev/null
++++ b/libopenmpt/libopenmpt_voice_state.h
+@@ -0,0 +1,97 @@
++/*
++ * libopenmpt_voice_state.h
++ * ------------------------
++ * Purpose: OpenMPTKit extension. Read-only snapshot of libopenmpt's internal
++ *          per-voice mixer state, for visualization.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit
++ *          (patches/02-voice-state.patch).
++ *          Like every other libopenmpt call, these functions must not run
++ *          concurrently with rendering on the same module. Call them on the
++ *          rendering thread, between render calls.
++ * License: BSD (see LICENSE)
++ */
++
++#ifndef LIBOPENMPT_VOICE_STATE_H
++#define LIBOPENMPT_VOICE_STATE_H
++
++#include "libopenmpt.h"
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* openmpt_voice_state.flags */
++#define OPENMPT_VOICE_ACTIVE        0x0001 /* a sample (or OPL voice) is playing */
++#define OPENMPT_VOICE_BACKGROUND    0x0002 /* NNA background voice (slot >= pattern channel count) */
++#define OPENMPT_VOICE_LOOP          0x0004 /* normal sample loop enabled */
++#define OPENMPT_VOICE_PINGPONG_LOOP 0x0008 /* normal loop is bidirectional */
++#define OPENMPT_VOICE_SUSTAIN_LOOP  0x0010 /* sustain loop active (loop_start/loop_end are the sustain loop) */
++#define OPENMPT_VOICE_BACKWARDS     0x0020 /* currently playing backwards (ping-pong or reverse) */
++#define OPENMPT_VOICE_16BIT         0x0040
++#define OPENMPT_VOICE_STEREO        0x0080
++#define OPENMPT_VOICE_MUTED         0x0100
++#define OPENMPT_VOICE_OPL           0x0200 /* AdLib/OPL FM voice: no sample position */
++#define OPENMPT_VOICE_KEY_OFF       0x0400 /* note released (sustain exited) */
++#define OPENMPT_VOICE_NOTE_FADE     0x0800 /* fading out (instrument mode) */
++#define OPENMPT_VOICE_SURROUND      0x1000
++#define OPENMPT_VOICE_FILTER        0x2000 /* resonant filter active */
++#define OPENMPT_VOICE_AMIGA_FILTER  0x4000 /* Amiga LED low-pass filter active */
++
++/* openmpt_module_get_pitch_mode() */
++#define OPENMPT_PITCH_MODE_AMIGA_PERIODS  0 /* period = 4 x Amiga period; slides are linear in period */
++#define OPENMPT_PITCH_MODE_LINEAR_PERIODS 1 /* linear slide table (e.g. XM/IT linear); period is a pitch index */
++#define OPENMPT_PITCH_MODE_FREQUENCIES    2 /* period holds a frequency in Hz */
++
++typedef struct openmpt_voice_state {
++	int32_t slot;            /* mixer slot, 0..openmpt_module_get_max_voices()-1 */
++	int32_t channel;         /* pattern channel this voice belongs to; -1 if unknown */
++	int32_t flags;           /* OPENMPT_VOICE_* */
++	int32_t sample;          /* 1-based sample index; 0 = none */
++	int32_t instrument;      /* 1-based instrument index; 0 = none / sample mode */
++	int32_t note;            /* current note (1..128), 0 = none */
++	int32_t period;          /* raw period; meaning depends on openmpt_module_get_pitch_mode() */
++	int32_t length;          /* playable length in frames (end of active loop if looping) */
++	int32_t loop_start;      /* active loop start in frames */
++	int32_t loop_end;        /* active loop end in frames */
++	int32_t sample_length;   /* full sample length in frames */
++	int32_t volume;          /* channel note volume, 0..256 */
++	int32_t final_volume;    /* volume after envelopes, fades and global volume, 0..16384 */
++	int32_t panning;         /* 0..256, 128 = centre */
++	int32_t final_panning;   /* panning after envelopes and swing, 0..256 */
++	int32_t channel_volume;  /* channel global volume, 0..64 */
++	int32_t fadeout;         /* fade-out volume, 0..65536 */
++	uint32_t volume_envelope_position;
++	uint32_t panning_envelope_position;
++	uint32_t pitch_envelope_position;
++	double position;         /* play position in sample frames, with fraction */
++	double increment;        /* sample frames advanced per output frame */
++	double frequency;        /* playback rate in Hz (increment x output rate) */
++	float left_gain;         /* mixer gain, 1.0 = 0 dB */
++	float right_gain;
++	float vu_left;           /* same as openmpt_module_get_current_channel_vu_left */
++	float vu_right;
++} openmpt_voice_state;
++
++/*! Maximum number of voice slots (pattern channels plus NNA background voices). */
++LIBOPENMPT_API int32_t openmpt_module_get_max_voices( openmpt_module * mod );
++
++/*! How to interpret openmpt_voice_state.period for this module (OPENMPT_PITCH_MODE_*). */
++LIBOPENMPT_API int32_t openmpt_module_get_pitch_mode( openmpt_module * mod );
++
++/*! Fill `states` with the voice state at the end of the last render call.
++ *
++ * Writes one entry for every pattern channel (in channel order, active or
++ * not), followed by every active background voice, up to `capacity`
++ * entries. Never allocates.
++ *
++ * \return Number of entries written.
++ */
++LIBOPENMPT_API int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* LIBOPENMPT_VOICE_STATE_H */

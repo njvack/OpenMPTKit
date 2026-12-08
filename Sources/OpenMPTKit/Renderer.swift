@@ -61,6 +61,7 @@ public final class Renderer {
             channelVU: (0..<numChannels).map {
                 ChannelVU(left: module.channelVULeft($0), right: module.channelVURight($0))
             },
+            voices: module.voices,
             isPaused: false,
             hasEnded: false
         )

@@ -56,6 +56,8 @@ class CSoundFile;
 struct DithersWrapperOpenMPT;
 } // namespace OpenMPT
 
+struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
+
 namespace openmpt {
 
 namespace version {
@@ -238,6 +240,10 @@ public:
 	float get_current_channel_vu_right( std::int32_t channel ) const;
 	float get_current_channel_vu_rear_left( std::int32_t channel ) const;
 	float get_current_channel_vu_rear_right( std::int32_t channel ) const;
+	// OpenMPTKit voice-state extension, see libopenmpt_voice_state.cpp
+	std::int32_t get_max_voices() const;
+	std::int32_t get_pitch_mode() const;
+	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
 	std::int32_t get_num_subsongs() const;
 	std::int32_t get_num_channels() const;
 	std::int32_t get_num_orders() const;
