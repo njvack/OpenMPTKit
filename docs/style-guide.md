@@ -8,11 +8,11 @@ This file records our choices, not general Swift advice. CLAUDE.md has the hard 
 
 In order:
 
-1. **Safety.** No crashes, no undefined behavior across the C boundary, no data races, and nothing that can block the render thread and cause a dropout. A library crash takes the host app down with it.
-2. **API friendliness.** It feels like a Swift library, not a wrapper: documented, idiomatic, and hard to misuse. The type system enforces threading and ownership, so mistakes are compile errors rather than notes in a doc comment.
-3. **Completeness.** Cover what libopenmpt can do that a player or visualizer would want: metadata, pattern data, subsongs, render parameters and controls, and live state, for every format libopenmpt plays.
-4. **Accuracy.** What we report matches what the listener hears: state is latency-compensated and tick-accurate, and data crosses the boundary unchanged. Never round, guess or invent a value the engine didn't give.
-5. **Performance.** The render callback has a hard deadline, and the UI polls state every frame. Both should cost almost nothing.
+1. Safety: No crashes, no undefined behavior across the C boundary, no data races, and nothing that can block the render thread and cause a dropout. A library crash takes the host app down with it.
+2. API friendliness: It feels like a Swift library, not a wrapper: documented, idiomatic, and hard to misuse. The type system enforces threading and ownership, so mistakes are compile errors rather than notes in a doc comment.
+3. Completeness: Cover what libopenmpt can do that a player or visualizer would want: metadata, pattern data, subsongs, render parameters and controls, and live state, for every format libopenmpt plays.
+4. Accuracy: What we report matches what the listener hears: state is latency-compensated and tick-accurate, and data crosses the boundary unchanged. Don't round, guess or invent values the engine didn't give.
+5. Performance: The render callback has a hard deadline, and the UI polls state every frame. Both should cost almost nothing.
 
 When two conflict, the earlier one wins: a complete API that can crash is worse than a smaller safe one.
 
@@ -30,12 +30,12 @@ When two conflict, the earlier one wins: a complete API that can crash is worse 
 
 ## Public API
 
-The API should feel like a Swift library that happens to use libopenmpt, not a wrapper over a C API. A caller who has never read `libopenmpt.h` should find it natural.
+The API should feel like a Swift library that happens to use libopenmpt, not a wrapper over a C API. A caller who has never read `libopenmpt.h` should find it natural. That said, if someone does know both libopenmpt and Swift, they should feel right at home.
 
 - Name things for what they are (`info.orders`, `player.state`), not for the C function behind them: no `get_` prefixes, `openmpt_` names or string keys.
 - Translate C conventions at the boundary: sentinels become optionals or enums (a repeat count of -1 is `.forever`), out-parameters become return values, error codes become thrown `LocalizedError`s carrying libopenmpt's message, string-keyed `ctl`s become typed properties or enums.
 - Public signatures use Swift types only. No C types, `OpaquePointer`s or libopenmpt constants.
-- Properties for cheap reads, methods for work, `AsyncStream` for events.
+- Use properties for cheap reads, methods for work, `AsyncStream` for events.
 - Conform to `Sendable`, `Hashable`, `CustomStringConvertible` and `Identifiable` where they make sense, so values drop into SwiftUI and collections without glue.
 - Types carry the threading contract: `Sendable` types are safe anywhere; non-`Sendable` types (`Module`, `Renderer`) are single-owner and move with `sending`.
 - Every public symbol's doc comment says which thread may call it, and what it costs if that's surprising.
@@ -47,8 +47,8 @@ The API should feel like a Swift library that happens to use libopenmpt, not a w
 - Small domain values (a note, a cell, an effect) are structs with `let` fields.
 - Things with identity and a lifetime (`Module`, `Player`) are classes.
 - Building a value in a local `var` before sharing it is fine. Change values you own in place (`mutating`, `inout`) rather than copy-modify-reassign.
-- Off the render thread, don't contort code to avoid copies unless Instruments shows a cost.
-- On the render thread, copies matter: writing to a shared copy-on-write collection allocates. Preallocate, mutate only storage nobody else shares, and use `~Copyable` types so accidental copies don't compile.
+- _Off_ the render thread, don't contort code to avoid copies unless Instruments shows a cost.
+- _On_ the render thread, copies matter: writing to a shared copy-on-write collection allocates. Preallocate, mutate only storage nobody else shares, and use `~Copyable` types so accidental copies don't compile.
 
 ## Meanings, not words
 
