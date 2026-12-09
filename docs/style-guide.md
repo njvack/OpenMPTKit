@@ -1,6 +1,6 @@
 # Style guide
 
-How we write code for OpenMPTKit. It's adapted from [NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire)'s [coding guidelines](https://github.com/Ranchero-Software/NetNewsWire/blob/main/Technotes/CodingGuidelines.md) and Brent Simmons' writing on its architecture (notably [How NetNewsWire Handles Threading](https://inessential.com/2021/03/20/how_netnewswire_handles_threading)), tailored to a UI-less library that does real-time audio over a C++ engine. Where we differ from NetNewsWire on purpose, the last section says so.
+How we write code for OpenMPTKit, a UI-less library that does real-time audio over a C++ engine. Many of the ideas come from [NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire)'s [coding guidelines](https://github.com/Ranchero-Software/NetNewsWire/blob/main/Technotes/CodingGuidelines.md) and Brent Simmons' writing on its architecture.
 
 Sequence93 has its own style guide built on the same base, with the UI and app rules this library doesn't need. The two are expected to diverge; keep the shared parts (values, Swift style, composition) in step when you change them.
 
@@ -71,7 +71,7 @@ The engine exposes what things mean, not how to say them.
 
 ## Threading
 
-The model is NetNewsWire's: one obvious owner for everything, and concurrency that never leaks past an object's boundary. Callers of `Player` see plain synchronous calls that return immediately; they never see a queue, a lock or a thread.
+The model: one obvious owner for everything, and concurrency that never leaks past an object's boundary. Callers of `Player` see plain synchronous calls that return immediately; they never see a queue, a lock or a thread.
 
 There are exactly three kinds of code here:
 
@@ -103,7 +103,7 @@ Rules that follow:
 - No force-unwrapping outside tests. Use `precondition` for API misuse that must stop a release build, and `assert` for checks only debug builds should pay for. Give both a message, since the caller is reading it in someone else's crash log.
 - Don't extend Foundation or AVFoundation types publicly. A library that adds methods to `Data` changes its host app's dialect.
 - Import only what the file uses.
-- Four-space indentation (see "Where we differ").
+- Four-space indentation.
 
 ## Organizing code
 
@@ -155,14 +155,3 @@ Start every commit subject with an imperative verb: "Add", "Fix", "Move", not "A
 ## Docs
 
 Write down decisions that took thought in `docs/design.md`; tracker vocabulary goes in `docs/tracker-primer.md`. Each patch's header comment says what it changes and why.
-
-## Where we differ from NetNewsWire
-
-| NetNewsWire | Us | Why |
-| --- | --- | --- |
-| Almost everything on the main thread | No main-thread assumptions; `Sendable` and single-owner types, with the host choosing where to run | A library doesn't own the main actor, and the render thread is never main. |
-| Locks almost entirely unused | `Mutex`, atomics and a try-lock in the real-time path and `ModuleInfo` | A render callback can't hop queues or wait for a callback. |
-| Background work calls back on the main queue | No callbacks; state is pulled, events are an `AsyncStream` | The render thread must never run consumer code. |
-| Force-unwrapping allowed sparingly | No force-unwrapping outside tests; `precondition` with a message instead | One rule is easier to follow than "sparingly", and crashes in a library are someone else's. |
-| Tabs | Four spaces | The repo already uses spaces; switching would touch every line for no gain. |
-| Values: no data loss, no crashes, no bugs, performance, productivity | Safety, API friendliness, completeness, accuracy, performance | A library is judged by its callers: how safe and pleasant it is to use, and how much of the engine it faithfully exposes. |

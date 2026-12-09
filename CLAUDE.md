@@ -1,6 +1,6 @@
 # OpenMPTKit
 
-Swift package wrapping a vendored, lightly patched libopenmpt. It's the playback engine for Sequence93 (github.com/njvack/Sequence93), which uses it as a local package at `../OpenMPTKit`. Read `README.md` for the API, `docs/design.md` for the why, and `docs/style-guide.md` (adapted from NetNewsWire) for how we write code. Follow the style guide for new code without refactoring old code just to match.
+Swift package wrapping a vendored, lightly patched libopenmpt. It's the playback engine for Sequence93 (github.com/njvack/Sequence93), which uses it as a local package at `../OpenMPTKit`. Read `README.md` for the API, `docs/design.md` for the why, and `docs/style-guide.md` for how we write code. Follow the style guide for new code without refactoring old code just to match.
 
 Targets macOS 27+ / iOS 27+, Swift 6 language mode with strict concurrency. Warnings are errors in all Swift targets (`strictSwift` in `Package.swift`); the vendored C++ is exempt. The library, `mptinfo` and the tests also build on Linux; `mptplay` is Apple-only.
 
