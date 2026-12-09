@@ -2,9 +2,7 @@
 
 How we write code for OpenMPTKit, a UI-less library that does real-time audio over a C++ engine. Many of the ideas come from [NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire)'s [coding guidelines](https://github.com/Ranchero-Software/NetNewsWire/blob/main/Technotes/CodingGuidelines.md) and Brent Simmons' writing on its architecture.
 
-Sequence93 has its own style guide built on the same base, with the UI and app rules this library doesn't need. The two are expected to diverge; keep the shared parts (values, Swift style, composition) in step when you change them.
-
-CLAUDE.md holds the specific rules (targets, layout, patch workflow, concurrency invariants, testing). This file is the sensibility behind them. Where the two disagree, CLAUDE.md wins and this file should be fixed.
+This file records our choices, not general Swift advice. CLAUDE.md has the hard rules (targets, layout, patch workflow, concurrency invariants, testing); where the two disagree, CLAUDE.md wins and this file should be fixed. Sequence93 has its own guide on the same base; keep the shared parts in step.
 
 ## Values
 
@@ -18,150 +16,107 @@ In order:
 
 When two conflict, the earlier one wins: a complete API that can crash is worse than a smaller safe one.
 
-## Solving problems
+## Approach
 
-Solve the problem: not less than the problem, and not more. Don't generalize for a second case that doesn't exist yet (two concrete uses before extracting a helper).
-
-Work at the highest level possible, but not higher. Use libopenmpt's C API where it suffices; patch libopenmpt only for what the API can't give (as with voice state). Use `AVAudioSourceNode`, not a hand-built audio unit.
-
-Don't show off. If the code reads like kindergarten code, good.
+- Solve the problem, not less and not more. Don't build for a second case that doesn't exist yet.
+- Use libopenmpt's C API where it suffices; patch libopenmpt only for what the API can't give (as with voice state).
+- Don't show off. Kindergarten code is good code.
 
 ## Layer
 
-OpenMPTKit is the bottom of the cake. It depends on libopenmpt, Foundation, Synchronization and Apple's audio frameworks, and nothing else.
-
-- No UI, no app concepts (playlists, persistence, files the user picked), no third-party packages.
-- Anything app-shaped belongs in Sequence93. If the app needs a convenience, ask whether it's about trackers or about the app; only the first belongs here.
-- The library, `mptinfo` and tests build on Linux. Keep Apple-only code behind `#if canImport(AVFoundation)` and keep that set small.
+- OpenMPTKit is the bottom layer. It depends on libopenmpt, Foundation, Synchronization and Apple's audio frameworks, and nothing else.
+- No UI, no app concepts (playlists, persistence, files the user picked), no third-party packages. If the app wants a convenience, it belongs here only if it's about trackers rather than the app.
+- Keep Apple-only code behind `#if canImport(AVFoundation)`, and keep that set small, so the rest builds on Linux.
 
 ## Public API
 
-The API is the product. It should feel like a Swift library that happens to use libopenmpt, not a thin wrapper over a C API. A caller who has never read `libopenmpt.h` should find it natural.
+The API should feel like a Swift library that happens to use libopenmpt, not a wrapper over a C API. A caller who has never read `libopenmpt.h` should find it natural.
 
-- Model the domain in Swift terms. Name things for what they are to a Swift programmer (`info.orders`, `player.state`), not for the C function behind them: no `get_` prefixes, no `openmpt_` names, no string keys.
-- Turn C conventions into Swift ones. Sentinel values become optionals or enums (a repeat count of -1 is `.forever`, not `-1`); out-parameters become return values; error codes become thrown errors; string-keyed `ctl`s become typed properties or enums; seconds become `Duration` or `TimeInterval` as the context suggests.
-- Use the standard library's shapes: properties for cheap reads, methods for work, collections callers can iterate, `AsyncStream` for events, failable or throwing initializers for construction.
-- Conform to the standard protocols where they make sense (`Sendable`, `Hashable`, `CustomStringConvertible`, `Identifiable`), so values drop into SwiftUI and collections without glue.
-- The thin wrapper is an implementation detail. It lives in internal code; the public layer above it is designed, not transcribed.
-
-
-- Follow Apple's Swift API Design Guidelines. Every public symbol gets a doc comment that says what it does, what it costs if that's surprising, and which thread may call it.
-- `private` or internal by default. Completeness means covering libopenmpt's useful surface, not exposing our internals: each public piece is the smallest design that does its job.
-- Let types carry the threading contract. `Sendable` types are safe anywhere; non-`Sendable` types (`Module`, `Renderer`) are single-owner, and ownership moves with `sending`. Misuse should be a compile error, not a doc comment.
-- Return Swift types: structs, enums, `String`, `Data`. No C types, `OpaquePointer`s or libopenmpt constants in public signatures.
-- Enums with associated values over integer codes and string keys. Map libopenmpt's codes and `ctl` strings at the boundary.
-- Errors are typed and conform to `LocalizedError`. Carry libopenmpt's message when it gives one.
-- Prefer immutable value types for everything a caller reads (`PlaybackState`, `VoiceState`, `ChannelVU`). A snapshot is a struct, never a view onto live engine memory.
+- Name things for what they are (`info.orders`, `player.state`), not for the C function behind them: no `get_` prefixes, `openmpt_` names or string keys.
+- Translate C conventions at the boundary: sentinels become optionals or enums (a repeat count of -1 is `.forever`), out-parameters become return values, error codes become thrown `LocalizedError`s carrying libopenmpt's message, string-keyed `ctl`s become typed properties or enums.
+- Public signatures use Swift types only. No C types, `OpaquePointer`s or libopenmpt constants.
+- Properties for cheap reads, methods for work, `AsyncStream` for events.
+- Conform to `Sendable`, `Hashable`, `CustomStringConvertible` and `Identifiable` where they make sense, so values drop into SwiftUI and collections without glue.
+- Types carry the threading contract: `Sendable` types are safe anywhere; non-`Sendable` types (`Module`, `Renderer`) are single-owner and move with `sending`.
+- Every public symbol's doc comment says which thread may call it, and what it costs if that's surprising.
+- Completeness means covering libopenmpt's useful surface, not exposing our internals. Each public piece is the smallest design that does its job; the internal wrapper stays internal.
 
 ## Values and copying
 
-- Snapshots and anything that crosses threads are structs with all-`let` fields. This is where immutability pays most.
-- Small domain values (a note, a pattern cell, an effect) are structs with `let` fields.
-- Things with identity and a lifetime (`Module`, `Player`) are classes. Don't fake mutation by copying them.
-- Building a value up in a local `var` and then returning or sending it is fine. Immutability matters once a value is shared.
-- To change a value you own, change it in place (`mutating` methods, `inout`) rather than copying, changing the copy and assigning it back.
-- Copies are cheap: a struct copies its fields, and `Array`, `String`, `Dictionary` and `Data` are copy-on-write, so the contents are shared until one copy changes. Don't contort code to avoid copies without Instruments showing a cost.
-- On the render thread, copying matters. Changing a copy-on-write collection that another copy still shares allocates, so real-time code preallocates, mutates storage nobody else shares, and uses `~Copyable` types to make accidental copies a compile error.
+- Snapshots and anything a caller reads (`PlaybackState`, `VoiceState`, `ChannelVU`) are structs with all-`let` fields, copied out of the engine, never views onto live engine memory.
+- Small domain values (a note, a cell, an effect) are structs with `let` fields.
+- Things with identity and a lifetime (`Module`, `Player`) are classes.
+- Building a value in a local `var` before sharing it is fine. Change values you own in place (`mutating`, `inout`) rather than copy-modify-reassign.
+- Off the render thread, don't contort code to avoid copies unless Instruments shows a cost.
+- On the render thread, copies matter: writing to a shared copy-on-write collection allocates. Preallocate, mutate only storage nobody else shares, and use `~Copyable` types so accidental copies don't compile.
 
 ## Meanings, not words
 
-The engine exposes what things mean, not how to say them.
-
-- Decode format-specific data into semantic Swift types. A pattern effect is an enum case such as `.portamentoUp(speed:)` or `.volumeSlide(up:down:)`, decoded from the raw command for the module's format. This also hides that the same letter means different things in MOD/XM and S3M/IT.
-- Keep raw tracker notation (`E1x`, `Axy`) available as a separate, untranslated `String`. It's notation, not language.
-- If the library ships human-readable names, they're `LocalizedStringResource` values (for example `var localizedName: LocalizedStringResource`), built with `bundle: .module` from a String Catalog (`Localizable.xcstrings`) in the package, with `defaultLocalization: "en"` in `Package.swift`. They resolve in the user's locale when displayed, and SwiftUI `Text` takes them directly. The app can use them as they are or override them in its own catalog.
+- Decode format-specific data into semantic Swift types. A pattern effect is an enum case such as `.portamentoUp(speed:)` or `.volumeSlide(up:down:)`, decoded for the module's format, which hides that the same letter means different things in MOD/XM and S3M/IT.
+- Keep raw tracker notation (`E1x`, `Axy`) available as a separate, untranslated `String`.
+- Human-readable names the library ships are `LocalizedStringResource` values built with `bundle: .module` from a String Catalog in the package (`defaultLocalization: "en"`). The app can use them or override them in its own catalog.
 - Never build user-facing sentences by concatenating strings in the library.
 
 ## Bridging to C and C++
 
-- Every libopenmpt call goes through one internal Swift wrapper, which the public API is built on rather than exposes. Keep unsafe code in the smallest scope that works: `withUnsafeBytes` and friends around the call, not around the function.
+- All libopenmpt calls go through internal Swift wrappers. Keep unsafe code to the smallest scope: `withUnsafeBytes` and friends around the call, not around the function.
 - Free what libopenmpt hands back (`openmpt_free_string`) on the same path that reads it, including error paths.
 - `Module` owns its `openmpt_module` and destroys it in `deinit`. No other type holds a raw handle it doesn't own.
-- Changes to libopenmpt go in a patch under `patches/`, never as edits to `Sources/Clibopenmpt/` (see CLAUDE.md). Keep changes to upstream files to declarations and thin wrappers; put new C++ in new files. The C side stays dumb: copy plain data into flat structs, and do the interpreting in Swift.
+- In patches, the C side stays dumb: copy plain data into flat structs and do the interpreting in Swift.
 
 ## Threading
 
-The model: one obvious owner for everything, and concurrency that never leaks past an object's boundary. Callers of `Player` see plain synchronous calls that return immediately; they never see a queue, a lock or a thread.
+One obvious owner for everything, and concurrency that never leaks past an object's boundary. Callers of `Player` see synchronous calls that return immediately; they never see a queue, lock or thread.
 
-There are exactly three kinds of code here:
+There are exactly three kinds of code:
 
-- **Single-owner** (`Module`, `Renderer`): not `Sendable`, called from one isolation domain at a time. No locks; the compiler enforces ownership.
-- **Shared, read-mostly** (`ModuleInfo`): owns a private module instance behind a `Mutex`. Short critical sections, no callbacks while holding it.
-- **Real-time** (`Player`, `Realtime.swift`): the render callback must not block, allocate, take a contended lock, log, or run consumer code. Control calls enqueue commands; the render thread drains them with a try-lock and publishes per-tick snapshots that readers pick up without stopping it. Events leave through an `AsyncStream`, never a callback on the render thread.
+- **Single-owner** (`Module`, `Renderer`): not `Sendable`, no locks; the compiler enforces ownership.
+- **Shared, read-mostly** (`ModuleInfo`): a private module instance behind a `Mutex`. Short critical sections, no callbacks while holding it.
+- **Real-time** (`Player`, `Realtime.swift`): the render callback doesn't block, allocate, take a contended lock, log, or run consumer code. Commands go in through a queue drained with a try-lock; state comes out as per-tick snapshots; events leave through an `AsyncStream`.
 
 Rules that follow:
 
-- Locks, atomics and `@unchecked Sendable` live only in the real-time path and `ModuleInfo`. Each `@unchecked Sendable` has a comment stating the invariant that makes it safe.
-- Preallocate in `init`: fixed-capacity queues and rings sized up front. If something might need to grow on the render thread, redesign it.
-- Don't add actors, tasks or dispatch queues to the library. The host app decides where its code runs; we give it `Sendable` values and an `AsyncStream`.
+- Locks, atomics and `@unchecked Sendable` appear only in the real-time path and `ModuleInfo`.
+- Preallocate in `init`. If something might need to grow on the render thread, redesign it.
+- No actors, tasks or dispatch queues in the library. The host app decides where its code runs.
+- No delegates or callbacks into consumer code; consumers pull state or read a stream.
 - If a feature can't fit these rules without blocking the render thread, rethink the feature.
 
 ## Swift
 
-- Swift 6 language mode, strict concurrency, warnings as errors.
-- Small functions. A one-liner is fine when its name says more than its body.
-- Use generics sparingly. Reach for them when they remove real duplication or enforce an invariant (`FixedQueue<Element>: ~Copyable`), not to look general.
-- `let` over `var`. `if let x` and `guard let x`, not `if let x = x`.
-- Put the `else` body of a `guard` on its own line:
-
-  ```swift
-  guard let ptr else {
-      throw OpenMPTError.loadFailed("unknown error (code \(errorCode))")
-  }
-  ```
-
-- No force-unwrapping outside tests. Use `precondition` for API misuse that must stop a release build, and `assert` for checks only debug builds should pay for. Give both a message, since the caller is reading it in someone else's crash log.
-- Don't extend Foundation or AVFoundation types publicly. A library that adds methods to `Data` changes its host app's dialect.
-- Import only what the file uses.
+- `private` or internal by default.
+- Generics only when they remove real duplication or enforce an invariant (`FixedQueue<Element>: ~Copyable`).
+- `precondition` (with a message) for API misuse that must stop a release build; `assert` for debug-only checks. The message is what the caller sees in a crash log.
+- Don't extend Foundation or AVFoundation types publicly; that changes the host app's dialect.
+- Put a `guard`'s `else` body on its own line.
 - Four-space indentation.
 
 ## Organizing code
 
-### Inside a file
-
-One primary type per file, named for the type, except for small types that exist only to serve it. Extensions on someone else's type go in `Type+Topic.swift`.
-
-Order within a type:
-
-1. Stored properties
-2. Initializers and `deinit`
-3. Public API, grouped with `// MARK: - Section`
-4. Internal API
-
-Then, after the type, one extension per protocol conformance headed `// MARK: - ProtocolName`, and a `private extension` headed `// MARK: - Private` for helpers.
-
-### Across files
-
-A file per concept the reader looks for: the player, the render core, the snapshot types, the module handle. When a file holds several concepts with clean seams between them, split it.
+- One primary type per file, named for it, plus small types that exist only to serve it. Extensions on others' types go in `Type+Topic.swift`.
+- In a type: stored properties, then initializers and `deinit`, then public API grouped with `// MARK: - Section`, then internal API.
+- After the type: one extension per protocol conformance headed `// MARK: - ProtocolName`, then a `private extension` headed `// MARK: - Private`.
+- When a file holds several concepts with clean seams between them, split it.
 
 ## Composition
 
-- Mark every class `final`. Never design a class to be subclassed.
-- No delegates or callbacks into consumer code from the engine; consumers pull state or read an `AsyncStream`.
-- Default implementations in protocol extensions are discouraged; they turn into inheritance by another name.
-- Prefer several small types to one large one, but split only along a real seam.
+- Every class is `final`.
+- Avoid default implementations in protocol extensions; they become inheritance by another name.
+- Several small types over one large one, but only along a real seam.
 - A little repetition beats a clever abstraction.
 
 ## Cleanliness
 
-- No warnings in Swift code, ever. Fix them; don't suppress them. The vendored C++ is upstream's.
-- No console output from the library. libopenmpt's log callback stays silent. Report problems through errors and return values; use `os.Logger` at `.debug` only off the render thread. The CLI tools (`mptinfo`, `mptplay`) print because stdout is their output.
+- No console output from the library; libopenmpt's log callback stays silent. Report problems through errors. `os.Logger` at `.debug` only, and never on the render thread. The CLI tools print because stdout is their output.
 - Don't commit build products, local settings, or module files other than libopenmpt's BSD-licensed test files.
 
-## Testing
+## Testing and profiling
 
-- Write tests for the binding layer, always when fixing a bug: marshalling, error paths, lifetimes, and the real-time machinery (tick splitting, snapshot timing, events). Don't re-test libopenmpt's parsing or mixing.
-- Generate fixtures in code. Test on Linux too; CI runs both.
-- Passing tests don't prove a bug is fixed. Timing bugs especially may need a listen; say so in the PR.
+- Always add a test when fixing a bug.
+- Passing tests don't prove a bug is fixed. Timing bugs may need a listen; say so in the PR.
+- Before a release, run Allocations and Audio System Trace against playback to confirm the render thread doesn't allocate or block, and check for leaks around `Module` and `Player` lifetimes.
 
-## Profiling
+## Version control and docs
 
-Use Instruments to find where the time actually goes rather than guessing. Before a release, run Allocations and Audio System Trace against `mptplay` or the app to confirm the render thread doesn't allocate or block, and check for leaks around `Module` and `Player` lifetimes.
-
-## Version control
-
-Start every commit subject with an imperative verb: "Add", "Fix", "Move", not "Added" or "Adding".
-
-## Docs
-
-Write down decisions that took thought in `docs/design.md`; tracker vocabulary goes in `docs/tracker-primer.md`. Each patch's header comment says what it changes and why.
+- Commit subjects start with an imperative verb ("Add", "Fix").
+- Decisions that took thought go in `docs/design.md`; tracker vocabulary in `docs/tracker-primer.md`. Each patch's header comment says what it changes and why.
