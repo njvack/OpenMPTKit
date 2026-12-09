@@ -11,7 +11,7 @@ CLAUDE.md holds the specific rules (targets, layout, patch workflow, concurrency
 In order:
 
 1. **Safety.** No crashes, no undefined behavior across the C boundary, no data races, and nothing that can block the render thread and cause a dropout. A library crash takes the host app down with it.
-2. **API friendliness.** Swift-native, documented, and hard to misuse. The type system enforces threading and ownership, so mistakes are compile errors rather than notes in a doc comment.
+2. **API friendliness.** It feels like a Swift library, not a wrapper: documented, idiomatic, and hard to misuse. The type system enforces threading and ownership, so mistakes are compile errors rather than notes in a doc comment.
 3. **Completeness.** Cover what libopenmpt can do that a player or visualizer would want: metadata, pattern data, subsongs, render parameters and controls, and live state, for every format libopenmpt plays.
 4. **Accuracy.** What we report matches what the listener hears: state is latency-compensated and tick-accurate, and data crosses the boundary unchanged. Never round, guess or invent a value the engine didn't give.
 5. **Performance.** The render callback has a hard deadline, and the UI polls state every frame. Both should cost almost nothing.
@@ -36,7 +36,14 @@ OpenMPTKit is the bottom of the cake. It depends on libopenmpt, Foundation, Sync
 
 ## Public API
 
-The API is the product. Make it exactly what callers need and no more.
+The API is the product. It should feel like a Swift library that happens to use libopenmpt, not a thin wrapper over a C API. A caller who has never read `libopenmpt.h` should find it natural.
+
+- Model the domain in Swift terms. Name things for what they are to a Swift programmer (`info.orders`, `player.state`), not for the C function behind them: no `get_` prefixes, no `openmpt_` names, no string keys.
+- Turn C conventions into Swift ones. Sentinel values become optionals or enums (a repeat count of -1 is `.forever`, not `-1`); out-parameters become return values; error codes become thrown errors; string-keyed `ctl`s become typed properties or enums; seconds become `Duration` or `TimeInterval` as the context suggests.
+- Use the standard library's shapes: properties for cheap reads, methods for work, collections callers can iterate, `AsyncStream` for events, failable or throwing initializers for construction.
+- Conform to the standard protocols where they make sense (`Sendable`, `Hashable`, `CustomStringConvertible`, `Identifiable`), so values drop into SwiftUI and collections without glue.
+- The thin wrapper is an implementation detail. It lives in internal code; the public layer above it is designed, not transcribed.
+
 
 - Follow Apple's Swift API Design Guidelines. Every public symbol gets a doc comment that says what it does, what it costs if that's surprising, and which thread may call it.
 - `private` or internal by default. Completeness means covering libopenmpt's useful surface, not exposing our internals: each public piece is the smallest design that does its job.
@@ -48,7 +55,7 @@ The API is the product. Make it exactly what callers need and no more.
 
 ## Bridging to C and C++
 
-- Every libopenmpt call goes through one thin Swift wrapper. Keep unsafe code in the smallest scope that works: `withUnsafeBytes` and friends around the call, not around the function.
+- Every libopenmpt call goes through one internal Swift wrapper, which the public API is built on rather than exposes. Keep unsafe code in the smallest scope that works: `withUnsafeBytes` and friends around the call, not around the function.
 - Free what libopenmpt hands back (`openmpt_free_string`) on the same path that reads it, including error paths.
 - `Module` owns its `openmpt_module` and destroys it in `deinit`. No other type holds a raw handle it doesn't own.
 - Changes to libopenmpt go in a patch under `patches/`, never as edits to `Sources/Clibopenmpt/` (see CLAUDE.md). Keep changes to upstream files to declarations and thin wrappers; put new C++ in new files. The C side stays dumb: copy plain data into flat structs, and do the interpreting in Swift.
