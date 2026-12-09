@@ -10,17 +10,17 @@ CLAUDE.md holds the specific rules (targets, layout, patch workflow, concurrency
 
 In order:
 
-1. No crashes. A library crash takes the host app down with it.
-2. No audio glitches. A dropout is a bug the user hears; treat the render thread as sacred.
-3. No other bugs.
-4. Fast performance. The render callback has a hard deadline, and the UI polls state every frame.
-5. Developer productivity. Anyone should be able to make progress on something in fifteen minutes.
+1. **Safety.** No crashes, no undefined behavior across the C boundary, no data races, and nothing that can block the render thread and cause a dropout. A library crash takes the host app down with it.
+2. **API friendliness.** Swift-native, documented, and hard to misuse. The type system enforces threading and ownership, so mistakes are compile errors rather than notes in a doc comment.
+3. **Completeness.** Cover what libopenmpt can do that a player or visualizer would want: metadata, pattern data, subsongs, render parameters and controls, and live state, for every format libopenmpt plays.
+4. **Accuracy.** What we report matches what the listener hears: state is latency-compensated and tick-accurate, and data crosses the boundary unchanged. Never round, guess or invent a value the engine didn't give.
+5. **Performance.** The render callback has a hard deadline, and the UI polls state every frame. Both should cost almost nothing.
 
-These pull in the same direction. Simple code is faster to write, easier to make correct, and easier to make fast.
+When two conflict, the earlier one wins: a complete API that can crash is worse than a smaller safe one.
 
 ## Solving problems
 
-Solve the problem: not less than the problem, and not more. Don't generalize for a second case that doesn't exist yet (two concrete uses before extracting a helper). Don't wrap libopenmpt features Sequence93 doesn't need yet.
+Solve the problem: not less than the problem, and not more. Don't generalize for a second case that doesn't exist yet (two concrete uses before extracting a helper).
 
 Work at the highest level possible, but not higher. Use libopenmpt's C API where it suffices; patch libopenmpt only for what the API can't give (as with voice state). Use `AVAudioSourceNode`, not a hand-built audio unit.
 
@@ -39,7 +39,7 @@ OpenMPTKit is the bottom of the cake. It depends on libopenmpt, Foundation, Sync
 The API is the product. Make it exactly what callers need and no more.
 
 - Follow Apple's Swift API Design Guidelines. Every public symbol gets a doc comment that says what it does, what it costs if that's surprising, and which thread may call it.
-- `private` or internal by default. Something becomes public when Sequence93 (or a CLI) needs it, not because it might be useful.
+- `private` or internal by default. Completeness means covering libopenmpt's useful surface, not exposing our internals: each public piece is the smallest design that does its job.
 - Let types carry the threading contract. `Sendable` types are safe anywhere; non-`Sendable` types (`Module`, `Renderer`) are single-owner, and ownership moves with `sending`. Misuse should be a compile error, not a doc comment.
 - Return Swift types: structs, enums, `String`, `Data`. No C types, `OpaquePointer`s or libopenmpt constants in public signatures.
 - Enums with associated values over integer codes and string keys. Map libopenmpt's codes and `ctl` strings at the boundary.
@@ -149,4 +149,4 @@ Write down decisions that took thought in `docs/design.md`; tracker vocabulary g
 | Background work calls back on the main queue | No callbacks; state is pulled, events are an `AsyncStream` | The render thread must never run consumer code. |
 | Force-unwrapping allowed sparingly | No force-unwrapping outside tests; `precondition` with a message instead | One rule is easier to follow than "sparingly", and crashes in a library are someone else's. |
 | Tabs | Four spaces | The repo already uses spaces; switching would touch every line for no gain. |
-| Values start at "no data loss" | Starts at "no crashes", adds "no audio glitches" | The library persists nothing; real-time audio is its core job. |
+| Values: no data loss, no crashes, no bugs, performance, productivity | Safety, API friendliness, completeness, accuracy, performance | A library is judged by its callers: how safe and pleasant it is to use, and how much of the engine it faithfully exposes. |
