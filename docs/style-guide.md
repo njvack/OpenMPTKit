@@ -53,6 +53,15 @@ The API is the product. It should feel like a Swift library that happens to use 
 - Errors are typed and conform to `LocalizedError`. Carry libopenmpt's message when it gives one.
 - Prefer immutable value types for everything a caller reads (`PlaybackState`, `VoiceState`, `ChannelVU`). A snapshot is a struct, never a view onto live engine memory.
 
+## Meanings, not words
+
+The engine exposes what things mean, not how to say them.
+
+- Decode format-specific data into semantic Swift types. A pattern effect is an enum case such as `.portamentoUp(speed:)` or `.volumeSlide(up:down:)`, decoded from the raw command for the module's format. This also hides that the same letter means different things in MOD/XM and S3M/IT.
+- Keep raw tracker notation (`E1x`, `Axy`) available as a separate, untranslated `String`. It's notation, not language.
+- If the library ships human-readable names, they're `LocalizedStringResource` values (for example `var localizedName: LocalizedStringResource`), built with `bundle: .module` from a String Catalog (`Localizable.xcstrings`) in the package, with `defaultLocalization: "en"` in `Package.swift`. They resolve in the user's locale when displayed, and SwiftUI `Text` takes them directly. The app can use them as they are or override them in its own catalog.
+- Never build user-facing sentences by concatenating strings in the library.
+
 ## Bridging to C and C++
 
 - Every libopenmpt call goes through one internal Swift wrapper, which the public API is built on rather than exposes. Keep unsafe code in the smallest scope that works: `withUnsafeBytes` and friends around the call, not around the function.
