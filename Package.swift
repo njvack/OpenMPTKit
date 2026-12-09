@@ -1,6 +1,10 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
+// Warnings are errors in our Swift code. The vendored C++ (Clibopenmpt) is
+// left alone: its warnings are upstream's to fix.
+let strictSwift: [SwiftSetting] = [.treatAllWarnings(as: .error)]
+
 let package = Package(
     name: "OpenMPTKit",
     platforms: [.macOS(.v27), .iOS(.v27)],
@@ -53,17 +57,20 @@ let package = Package(
         .target(
             name: "OpenMPTKit",
             dependencies: ["Clibopenmpt"],
-            path: "Sources/OpenMPTKit"
+            path: "Sources/OpenMPTKit",
+            swiftSettings: strictSwift
         ),
         .executableTarget(
             name: "mptinfo",
             dependencies: ["OpenMPTKit"],
-            path: "Sources/mptinfo"
+            path: "Sources/mptinfo",
+            swiftSettings: strictSwift
         ),
         .testTarget(
             name: "OpenMPTKitTests",
             dependencies: ["OpenMPTKit"],
-            path: "Tests/OpenMPTKitTests"
+            path: "Tests/OpenMPTKitTests",
+            swiftSettings: strictSwift
         ),
     ],
     swiftLanguageModes: [.v6],
@@ -78,7 +85,8 @@ package.targets.append(
     .executableTarget(
         name: "mptplay",
         dependencies: ["OpenMPTKit"],
-        path: "Sources/mptplay"
+        path: "Sources/mptplay",
+        swiftSettings: strictSwift
     )
 )
 #endif

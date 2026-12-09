@@ -28,8 +28,8 @@ print("Press Ctrl-C to stop.")
 print("")
 
 let engine = AVAudioEngine()
-player.attach(to: engine)
 do {
+    try player.attach(to: engine)
     try engine.start()
 } catch {
     printError("Audio engine failed: \(error.localizedDescription)")

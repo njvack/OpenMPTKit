@@ -93,7 +93,7 @@ import OpenMPTKit
 
 let player = try Player(url: songURL)   // owns its own libopenmpt instances
 let engine = AVAudioEngine()            // you own the engine and the graph
-player.attach(to: engine)               // or engine.attach(player.makeSourceNode())
+try player.attach(to: engine)           // or engine.attach(player.makeSourceNode())
 try engine.start()
 
 player.seek(order: 3)                   // queued; applied on the next render callback

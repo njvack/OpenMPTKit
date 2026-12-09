@@ -17,7 +17,7 @@ import Synchronization
 /// ```swift
 /// let player = try Player(url: songURL)
 /// let engine = AVAudioEngine()
-/// player.attach(to: engine)
+/// try player.attach(to: engine)
 /// try engine.start()
 ///
 /// // UI, e.g. in a TimelineView or display-link tick:
@@ -99,12 +99,17 @@ public final class Player: Sendable {
 
     /// Attach a source node to `engine` and connect it to `destination`
     /// (default: the main mixer). Also picks up the output's presentation
-    /// latency.
+    /// latency. Throws if the engine can't make the connection.
     @discardableResult
-    public func attach(to engine: AVAudioEngine, connectingTo destination: AVAudioNode? = nil) -> AVAudioSourceNode {
+    public func attach(to engine: AVAudioEngine, connectingTo destination: AVAudioNode? = nil) throws -> AVAudioSourceNode {
         let node = makeSourceNode()
         engine.attach(node)
-        engine.connect(node, to: destination ?? engine.mainMixerNode, format: format)
+        do {
+            try engine.connectNode(node, to: destination ?? engine.mainMixerNode, format: format)
+        } catch {
+            engine.detach(node)
+            throw error
+        }
         updatePresentationLatency(from: engine)
         return node
     }
