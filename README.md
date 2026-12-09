@@ -14,6 +14,7 @@ Docs:
   the C API offers, and how the voice-state patch works
 - [`docs/tracker-primer.md`](docs/tracker-primer.md) — orders, patterns, ticks,
   periods, voices: the vocabulary behind `PlaybackState` and `VoiceState`
+- [`docs/style-guide.md`](docs/style-guide.md) — how we write code
 
 ## Layout
 
