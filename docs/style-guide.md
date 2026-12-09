@@ -1,148 +1,136 @@
 # Style guide
 
-How we write code for Sequence93 and OpenMPTKit. It's adapted from [NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire)'s [coding guidelines](https://github.com/Ranchero-Software/NetNewsWire/blob/main/Technotes/CodingGuidelines.md) and Brent Simmons' writing on its architecture (notably [How NetNewsWire Handles Threading](https://inessential.com/2021/03/20/how_netnewswire_handles_threading)). NetNewsWire is a very different app, a three-pane reader rather than a real-time audio player, so where we differ on purpose it says so, under "Where we differ from NetNewsWire".
+How we write code for OpenMPTKit. It's adapted from [NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire)'s [coding guidelines](https://github.com/Ranchero-Software/NetNewsWire/blob/main/Technotes/CodingGuidelines.md) and Brent Simmons' writing on its architecture (notably [How NetNewsWire Handles Threading](https://inessential.com/2021/03/20/how_netnewswire_handles_threading)), tailored to a UI-less library that does real-time audio over a C++ engine. Where we differ from NetNewsWire on purpose, the last section says so.
 
-This file is identical in both repos. Change both in the same pass.
+Sequence93 has its own style guide built on the same base, with the UI and app rules this library doesn't need. The two are expected to diverge; keep the shared parts (values, Swift style, composition) in step when you change them.
 
-The CLAUDE.md files hold the specific rules (targets, layout, test commands, concurrency invariants). This file is the sensibility behind them. Where the two disagree, CLAUDE.md wins and this file should be fixed.
+CLAUDE.md holds the specific rules (targets, layout, patch workflow, concurrency invariants, testing). This file is the sensibility behind them. Where the two disagree, CLAUDE.md wins and this file should be fixed.
 
 ## Values
 
 In order:
 
-1. No data loss. The queue, play history and file bookmarks are the user's; never drop or corrupt them.
-2. No crashes.
-3. No audio glitches. A dropout is a bug the user hears; treat the render thread as sacred.
-4. No other bugs.
-5. Fast performance. Pattern view and scopes run every frame.
-6. Developer productivity. Anyone should be able to make progress on something in fifteen minutes.
+1. No crashes. A library crash takes the host app down with it.
+2. No audio glitches. A dropout is a bug the user hears; treat the render thread as sacred.
+3. No other bugs.
+4. Fast performance. The render callback has a hard deadline, and the UI polls state every frame.
+5. Developer productivity. Anyone should be able to make progress on something in fifteen minutes.
 
 These pull in the same direction. Simple code is faster to write, easier to make correct, and easier to make fast.
 
 ## Solving problems
 
-Solve the problem: not less than the problem, and not more. Don't generalize for a second case that doesn't exist yet (two concrete uses before extracting a helper).
+Solve the problem: not less than the problem, and not more. Don't generalize for a second case that doesn't exist yet (two concrete uses before extracting a helper). Don't wrap libopenmpt features Sequence93 doesn't need yet.
 
-Work at the highest level possible, but not higher. Use `AVAudioEngine`, not Core Audio units; use SwiftUI controls, not hand-drawn buttons; drop to `NSView` or C only when the higher level can't do the job.
+Work at the highest level possible, but not higher. Use libopenmpt's C API where it suffices; patch libopenmpt only for what the API can't give (as with voice state). Use `AVAudioSourceNode`, not a hand-built audio unit.
 
 Don't show off. If the code reads like kindergarten code, good.
+
+## Layer
+
+OpenMPTKit is the bottom of the cake. It depends on libopenmpt, Foundation, Synchronization and Apple's audio frameworks, and nothing else.
+
+- No UI, no app concepts (playlists, persistence, files the user picked), no third-party packages.
+- Anything app-shaped belongs in Sequence93. If the app needs a convenience, ask whether it's about trackers or about the app; only the first belongs here.
+- The library, `mptinfo` and tests build on Linux. Keep Apple-only code behind `#if canImport(AVFoundation)` and keep that set small.
+
+## Public API
+
+The API is the product. Make it exactly what callers need and no more.
+
+- Follow Apple's Swift API Design Guidelines. Every public symbol gets a doc comment that says what it does, what it costs if that's surprising, and which thread may call it.
+- `private` or internal by default. Something becomes public when Sequence93 (or a CLI) needs it, not because it might be useful.
+- Let types carry the threading contract. `Sendable` types are safe anywhere; non-`Sendable` types (`Module`, `Renderer`) are single-owner, and ownership moves with `sending`. Misuse should be a compile error, not a doc comment.
+- Return Swift types: structs, enums, `String`, `Data`. No C types, `OpaquePointer`s or libopenmpt constants in public signatures.
+- Enums with associated values over integer codes and string keys. Map libopenmpt's codes and `ctl` strings at the boundary.
+- Errors are typed and conform to `LocalizedError`. Carry libopenmpt's message when it gives one.
+- Prefer immutable value types for everything a caller reads (`PlaybackState`, `VoiceState`, `ChannelVU`). A snapshot is a struct, never a view onto live engine memory.
+
+## Bridging to C and C++
+
+- Every libopenmpt call goes through one thin Swift wrapper. Keep unsafe code in the smallest scope that works: `withUnsafeBytes` and friends around the call, not around the function.
+- Free what libopenmpt hands back (`openmpt_free_string`) on the same path that reads it, including error paths.
+- `Module` owns its `openmpt_module` and destroys it in `deinit`. No other type holds a raw handle it doesn't own.
+- Changes to libopenmpt go in a patch under `patches/`, never as edits to `Sources/Clibopenmpt/` (see CLAUDE.md). Keep changes to upstream files to declarations and thin wrappers; put new C++ in new files. The C side stays dumb: copy plain data into flat structs, and do the interpreting in Swift.
+
+## Threading
+
+The model is NetNewsWire's: one obvious owner for everything, and concurrency that never leaks past an object's boundary. Callers of `Player` see plain synchronous calls that return immediately; they never see a queue, a lock or a thread.
+
+There are exactly three kinds of code here:
+
+- **Single-owner** (`Module`, `Renderer`): not `Sendable`, called from one isolation domain at a time. No locks; the compiler enforces ownership.
+- **Shared, read-mostly** (`ModuleInfo`): owns a private module instance behind a `Mutex`. Short critical sections, no callbacks while holding it.
+- **Real-time** (`Player`, `Realtime.swift`): the render callback must not block, allocate, take a contended lock, log, or run consumer code. Control calls enqueue commands; the render thread drains them with a try-lock and publishes per-tick snapshots that readers pick up without stopping it. Events leave through an `AsyncStream`, never a callback on the render thread.
+
+Rules that follow:
+
+- Locks, atomics and `@unchecked Sendable` live only in the real-time path and `ModuleInfo`. Each `@unchecked Sendable` has a comment stating the invariant that makes it safe.
+- Preallocate in `init`: fixed-capacity queues and rings sized up front. If something might need to grow on the render thread, redesign it.
+- Don't add actors, tasks or dispatch queues to the library. The host app decides where its code runs; we give it `Sendable` values and an `AsyncStream`.
+- If a feature can't fit these rules without blocking the render thread, rethink the feature.
 
 ## Swift
 
 - Swift 6 language mode, strict concurrency, warnings as errors.
 - Small functions. A one-liner is fine when its name says more than its body.
-- `private` as often as possible. An API is exactly what callers need and no more. Use `private(set)` for state others read but don't write.
 - Use generics sparingly. Reach for them when they remove real duplication or enforce an invariant (`FixedQueue<Element>: ~Copyable`), not to look general.
-- `let` over `var`. Immutable structs for data. Enums with associated values over integer codes.
-- `if let x` and `guard let x`, not `if let x = x`.
+- `let` over `var`. `if let x` and `guard let x`, not `if let x = x`.
 - Put the `else` body of a `guard` on its own line:
 
   ```swift
-  guard let player else {
-      return
+  guard let ptr else {
+      throw OpenMPTError.loadFailed("unknown error (code \(errorCode))")
   }
   ```
 
-- No force-unwrapping outside tests. Use `precondition` for programmer errors that must stop a release build (a misused API) and `assert` for checks that only debug builds should pay for. Give both a message.
-- Extensions are fine, but don't extend Foundation, AppKit or SwiftUI types so much that we end up with our own dialect of them. An extension on a system type earns its place by being used in several places.
-- `import AppKit`, not `import Cocoa`. Import only what the file uses.
+- No force-unwrapping outside tests. Use `precondition` for API misuse that must stop a release build, and `assert` for checks only debug builds should pay for. Give both a message, since the caller is reading it in someone else's crash log.
+- Don't extend Foundation or AVFoundation types publicly. A library that adds methods to `Data` changes its host app's dialect.
+- Import only what the file uses.
 - Four-space indentation (see "Where we differ").
 
 ## Organizing code
 
 ### Inside a file
 
-One primary type per file, named for the type. Extensions on someone else's type go in `Type+Topic.swift` (for example, `NSColor+Palette.swift`).
+One primary type per file, named for the type, except for small types that exist only to serve it. Extensions on someone else's type go in `Type+Topic.swift`.
 
 Order within a type:
 
-1. Stored properties (public, then internal, then private)
+1. Stored properties
 2. Initializers and `deinit`
-3. Public and internal API
-4. Overrides (for `NSView` and similar)
+3. Public API, grouped with `// MARK: - Section`
+4. Internal API
 
-Then, after the type:
-
-- One extension per protocol conformance, each headed `// MARK: - ProtocolName`.
-- A `private extension` headed `// MARK: - Private` for private helpers.
-
-Use `// MARK: - Section` (hyphen) to group the API in a long type.
-
-If a delegate protocol lives in the same file as the type that calls it, declare the protocol first.
+Then, after the type, one extension per protocol conformance headed `// MARK: - ProtocolName`, and a `private extension` headed `// MARK: - Private` for helpers.
 
 ### Across files
 
-Group by feature, not by kind. `PatternView/` holds the pattern grid's views, layout and drawing; don't make `Views/`, `Models/` and `Extensions/` folders. When iOS arrives, split platform code the way NetNewsWire does: shared logic in a shared folder, AppKit-only and UIKit-only code beside it.
-
-### Layers
-
-The project is a small stack. Each layer has its own reason for being, and dependencies point down only.
-
-- **libopenmpt** (vendored C++): format parsing and mixing. Patched minimally; see OpenMPTKit's CLAUDE.md.
-- **OpenMPTKit**: the bottom of our cake. Depends on nothing but libopenmpt and Apple's audio frameworks. No UI, no app concepts, no persistence. Anything app-shaped belongs in Sequence93.
-- **Sequence93**: the app. Persistence, UI, playlist and session logic.
-
-Make a new local package only when a piece of the app has its own reason for being and a clean boundary, not to tidy folders.
+A file per concept the reader looks for: the player, the render core, the snapshot types, the module handle. When a file holds several concepts with clean seams between them, split it.
 
 ## Composition
 
-- Mark every class `final`. Subclass only where a framework requires it (`NSView`, `NSViewController`). Never design a class to be subclassed.
-- Prefer protocols and delegates for collaboration. Implement each conformance in its own extension.
-- Default implementations in protocol extensions are allowed but discouraged: they turn into inheritance by another name, and readers end up bouncing between files.
-- Prefer several small objects to one large one, but split only along a real seam. A big object that does one thing is better than three that make no sense alone.
-- A little repetition beats a clever abstraction. A lot of repetition is a sign the design needs another small object.
-
-## Models
-
-- Plain value types. Immutable structs are worth a small amount of effort to get, but not a lot.
-- SwiftData `@Model` classes are the exception (see "Where we differ"). Keep them thin: stored properties and relationships, no behavior beyond what persistence needs. Logic goes in plain types that read them.
-
-## Threading
-
-Almost everything happens on the main actor. That's the Sequence93 target's default isolation, and it's where app code should stay.
-
-Work leaves the main actor only when it can be perfectly isolated: decoding a file, hashing it, the audio render callback. When an object does work off the main actor, that fact stays inside the object. Its API is main-actor (`async` where it needs to wait), and callers never see a queue, a lock or a thread.
-
-- Don't create actors, detached tasks or `nonisolated` types to make something "concurrent" by default. Each one needs a reason the main actor can't serve.
-- Mark pure, `Sendable` helpers `nonisolated` when they're used off the main actor, and only then.
-- Results come back to the main actor. An `async` function called from main-actor code does this for you.
-- If staying on the main actor blocks the UI, rethink the design rather than sprinkling concurrency through it.
-
-The one place this doesn't hold is the real-time audio path in OpenMPTKit, which has its own rules (no blocking, no allocation, no consumer code; commands enqueued, snapshots read through a lock-free ring). Locks, atomics and `@unchecked Sendable` live there and in `ModuleInfo`'s `Mutex`, each with a comment explaining the invariant. App code uses none of them.
-
-## Observation and notifications
-
-- `@Observable` for state the UI shows. Reassign an observed property only when its value changes, so views redraw once per row and not once per frame.
-- Per-frame data (`PlaybackState`, scopes) is pulled on a display-link tick, not observed.
-- `NotificationCenter` for system notifications (`AVAudioEngineConfigurationChange`, app lifecycle) and rare app-wide broadcasts. Post on the main actor.
-- No KVO unless an Apple API leaves no alternative. No Combine.
-
-## User interface
-
-Stick to stock elements: system controls, toolbars, menus, `NavigationSplitView`, inspectors, standard sheets and alerts. Custom work should be the minimum needed, because stock controls pick up accessibility, keyboard support and new OS looks for free. We're in this for the long haul.
-
-- SwiftUI for app structure and ordinary UI. `NSView` (later `UIView`) where per-frame drawing or scrolling performance matters: the pattern grid, scopes. This mirrors NetNewsWire's rule that the timeline doesn't use SwiftUI.
-- In hot drawing paths, lay out by hand: no Auto Layout, stack views or per-frame SwiftUI diffing. Build fonts, attributes and measurements once, not on every `draw(_:)`.
-- No storyboards or xibs. Layout is in code.
-- Sizes, colors and type come from `Design/` (`SemanticColors`, `Typography`, `GlassMaterials`), not literals scattered through views.
-- Every action has a menu item, and the common ones have keyboard shortcuts. Use SwiftUI `Commands` and focused values, the equivalent of AppKit's responder chain, rather than wiring buttons to objects directly.
-- Behave like a Mac app: respect the accent color, Reduce Motion, Increase Contrast and system font sizes. Custom views get accessibility labels and values.
+- Mark every class `final`. Never design a class to be subclassed.
+- No delegates or callbacks into consumer code from the engine; consumers pull state or read an `AsyncStream`.
+- Default implementations in protocol extensions are discouraged; they turn into inheritance by another name.
+- Prefer several small types to one large one, but split only along a real seam.
+- A little repetition beats a clever abstraction.
 
 ## Cleanliness
 
-- No warnings, ever. Fix them; don't suppress them.
-- No console spew. No `print` in app or library code. Use `os.Logger` with a subsystem and category for diagnostics worth keeping, at `.debug` unless it's an error. The CLI tools (`mptinfo`, `mptplay`) print because stdout is their output.
-- Don't commit build products, local settings or scratch files.
+- No warnings in Swift code, ever. Fix them; don't suppress them. The vendored C++ is upstream's.
+- No console output from the library. libopenmpt's log callback stays silent. Report problems through errors and return values; use `os.Logger` at `.debug` only off the render thread. The CLI tools (`mptinfo`, `mptplay`) print because stdout is their output.
+- Don't commit build products, local settings, or module files other than libopenmpt's BSD-licensed test files.
 
 ## Testing
 
-- Write tests, especially in lower layers (OpenMPTKit, model and session logic), and always when fixing a bug.
-- No UI tests for now.
-- Passing tests don't prove a bug is fixed. Some bugs have no test and need a manual check; say so in the PR.
+- Write tests for the binding layer, always when fixing a bug: marshalling, error paths, lifetimes, and the real-time machinery (tick splitting, snapshot timing, events). Don't re-test libopenmpt's parsing or mixing.
+- Generate fixtures in code. Test on Linux too; CI runs both.
+- Passing tests don't prove a bug is fixed. Timing bugs especially may need a listen; say so in the PR.
 
 ## Profiling
 
-Use Instruments to find where the time actually goes rather than guessing. Before a release, check for leaks, and run the Allocations and Audio System Trace instruments against playback to confirm the render thread doesn't allocate or block.
+Use Instruments to find where the time actually goes rather than guessing. Before a release, run Allocations and Audio System Trace against `mptplay` or the app to confirm the render thread doesn't allocate or block, and check for leaks around `Module` and `Player` lifetimes.
 
 ## Version control
 
@@ -150,16 +138,15 @@ Start every commit subject with an imperative verb: "Add", "Fix", "Move", not "A
 
 ## Docs
 
-Write down decisions that took thought. Product and architecture decisions go in `DESIGN.md` (Sequence93) or `docs/design.md` (OpenMPTKit); smaller worked-through problems go in `docs/notes/`. That's our version of NetNewsWire's Technotes.
+Write down decisions that took thought in `docs/design.md`; tracker vocabulary goes in `docs/tracker-primer.md`. Each patch's header comment says what it changes and why.
 
 ## Where we differ from NetNewsWire
 
 | NetNewsWire | Us | Why |
 | --- | --- | --- |
-| Mac UI in AppKit and xibs; avoid SwiftUI | SwiftUI by default, `NSView` for per-frame drawing | A new app on macOS 27 with iOS planned; SwiftUI on OS 27 is mature enough, and the hot paths are already custom-drawn. |
-| No Core Data, plain model objects | SwiftData `@Model` classes, kept thin | We want CloudKit sync later with little code. Thin models keep logic in plain types. |
-| No locks, background work on serial queues | Main actor by default, Swift concurrency for background work; locks and atomics only in OpenMPTKit's real-time path | A render callback can't hop queues or wait. Swift 6 checks what NetNewsWire enforced by convention. |
-| `NotificationCenter` and `didSet` instead of bindings | `@Observable` for UI state | Compiler-checked and isolation-aware; it doesn't have KVO's crash risk. |
-| Force-unwrapping allowed sparingly | No force-unwrapping outside tests; `precondition` instead | Explicit messages, and one rule is easier to follow than "sparingly". |
-| Tabs | Four spaces | Both repos already use spaces; switching would touch every line for no gain. |
-| Values end at "fast performance" | "No audio glitches" between crashes and other bugs | Real-time audio is our core job. |
+| Almost everything on the main thread | No main-thread assumptions; `Sendable` and single-owner types, with the host choosing where to run | A library doesn't own the main actor, and the render thread is never main. |
+| Locks almost entirely unused | `Mutex`, atomics and a try-lock in the real-time path and `ModuleInfo` | A render callback can't hop queues or wait for a callback. |
+| Background work calls back on the main queue | No callbacks; state is pulled, events are an `AsyncStream` | The render thread must never run consumer code. |
+| Force-unwrapping allowed sparingly | No force-unwrapping outside tests; `precondition` with a message instead | One rule is easier to follow than "sparingly", and crashes in a library are someone else's. |
+| Tabs | Four spaces | The repo already uses spaces; switching would touch every line for no gain. |
+| Values start at "no data loss" | Starts at "no crashes", adds "no audio glitches" | The library persists nothing; real-time audio is its core job. |
