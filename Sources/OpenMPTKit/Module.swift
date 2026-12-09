@@ -58,6 +58,30 @@ public final class Module {
         openmpt_module_destroy(handle)
     }
 
+    // MARK: - Supported formats
+
+    /// The file extensions this libopenmpt build can load, lower-case and
+    /// without a leading dot (e.g. `"mod"`, `"s3m"`, `"xm"`, `"it"`).
+    ///
+    /// Use it to build file-picker filters such as `NSOpenPanel`'s
+    /// allowed content types. libopenmpt detects formats by content, not by
+    /// extension, so this is a hint for UI, not a guarantee that a file loads.
+    public static let supportedExtensions: [String] = {
+        guard let raw = openmpt_get_supported_extensions() else { return [] }
+        defer { openmpt_free_string(raw) }
+        return String(cString: raw)
+            .split(separator: ";", omittingEmptySubsequences: true)
+            .map(String.init)
+    }()
+
+    /// Whether libopenmpt supports files with the given extension.
+    ///
+    /// - Parameter fileExtension: An extension without a leading dot, such as
+    ///   `URL.pathExtension`. Case is ignored.
+    public static func isExtensionSupported(_ fileExtension: String) -> Bool {
+        openmpt_is_extension_supported(fileExtension) != 0
+    }
+
     // MARK: - Metadata
 
     private func metadata(_ key: String) -> String {

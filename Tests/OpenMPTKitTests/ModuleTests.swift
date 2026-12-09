@@ -8,6 +8,23 @@ import Testing
 
 private func sampleModURL() -> URL { Fixtures.modURL }
 
+// MARK: - Supported formats
+
+@Test func supportedExtensionsIncludeClassicFormats() {
+    let extensions = Module.supportedExtensions
+    #expect(!extensions.isEmpty)
+    for ext in ["mod", "s3m", "xm", "it"] {
+        #expect(extensions.contains(ext))
+    }
+    #expect(extensions.allSatisfy { !$0.isEmpty && !$0.hasPrefix(".") && $0 == $0.lowercased() })
+}
+
+@Test func isExtensionSupportedIgnoresCase() {
+    #expect(Module.isExtensionSupported("mod"))
+    #expect(Module.isExtensionSupported("XM"))
+    #expect(!Module.isExtensionSupported("txt"))
+}
+
 // MARK: - Error handling
 
 @Test func garbageDataThrowsOpenMPTError() throws {

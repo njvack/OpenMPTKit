@@ -146,6 +146,8 @@ print(info.title, info.typeLong, info.numChannels)
 let cells = info.rowFormatted(pattern: 0, row: 0)
 ```
 
+`Module.supportedExtensions` lists the extensions libopenmpt can load (lower-case, no dot), for file-picker filters; `Module.isExtensionSupported(_:)` checks one, ignoring case.
+
 ### Low level
 
 `Renderer(module:sampleRate:)` takes a `Module` as `sending`, so after the
