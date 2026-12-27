@@ -60,6 +60,7 @@ struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
 struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
 struct openmpt_timeline;    // OpenMPTKit: libopenmpt_song_timeline.h
 struct openmpt_sample_info; // OpenMPTKit: libopenmpt_sample_data.h
+struct openmpt_format_traits; // OpenMPTKit: libopenmpt_format_traits.h
 
 namespace openmpt {
 
@@ -255,6 +256,8 @@ public:
 	std::int32_t read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const;
 	// OpenMPTKit channel-mute extension, see libopenmpt_channel_mute.cpp
 	bool set_channel_mute( std::int32_t channel, bool mute );
+	// OpenMPTKit format-traits extension, see libopenmpt_format_traits.cpp
+	void get_format_traits( ::openmpt_format_traits & traits ) const;
 	std::int32_t get_num_subsongs() const;
 	std::int32_t get_num_channels() const;
 	std::int32_t get_num_orders() const;

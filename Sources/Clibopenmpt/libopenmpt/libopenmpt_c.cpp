@@ -20,6 +20,7 @@
 #include "libopenmpt_song_timeline.h"
 #include "libopenmpt_sample_data.h"
 #include "libopenmpt_channel_mute.h"
+#include "libopenmpt_format_traits.h"
 
 #include "libopenmpt_impl.hpp"
 #include "libopenmpt_ext_impl.hpp"
@@ -1164,6 +1165,19 @@ int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int 
 	try {
 		openmpt::interface::check_soundfile( mod );
 		return mod->impl->set_channel_mute( channel, mute != 0 ) ? 1 : 0;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int openmpt_module_get_format_traits( openmpt_module * mod, openmpt_format_traits * traits ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		if ( !traits ) {
+			return 0;
+		}
+		mod->impl->get_format_traits( *traits );
+		return 1;
 	} catch ( ... ) {
 		openmpt::report_exception( __func__, mod );
 	}

@@ -1,0 +1,144 @@
+Expose how the format reads effect parameters (OpenMPTKit extension).
+
+Adds openmpt_module_get_format_traits(), in the new header
+libopenmpt/libopenmpt_format_traits.h: the internal module type, and whether
+tempo effects set the speed.
+
+libopenmpt's pattern commands are already the same for every format, but
+their parameters are not: 0xF1 slides the volume up in a MOD and finely down
+in an S3M. Playback decides by CSoundFile::GetType(). The public API doesn't
+have it, and its "type" metadata can't stand in, because converted formats
+report their own name there.
+
+Upstream files gain only declarations in libopenmpt_impl.hpp, and a C
+wrapper plus an include in libopenmpt_c.cpp. The implementation lives in the
+new file libopenmpt/libopenmpt_format_traits.cpp.
+
+diff --git a/libopenmpt/libopenmpt_c.cpp b/libopenmpt/libopenmpt_c.cpp
+index c4dd0e4..e5a653e 100644
+--- a/libopenmpt/libopenmpt_c.cpp
++++ b/libopenmpt/libopenmpt_c.cpp
+@@ -20,6 +20,7 @@
+ #include "libopenmpt_song_timeline.h"
+ #include "libopenmpt_sample_data.h"
+ #include "libopenmpt_channel_mute.h"
++#include "libopenmpt_format_traits.h"
+ 
+ #include "libopenmpt_impl.hpp"
+ #include "libopenmpt_ext_impl.hpp"
+@@ -1169,6 +1170,19 @@ int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int
+ 	}
+ 	return 0;
+ }
++int openmpt_module_get_format_traits( openmpt_module * mod, openmpt_format_traits * traits ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		if ( !traits ) {
++			return 0;
++		}
++		mod->impl->get_format_traits( *traits );
++		return 1;
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
+ int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
+ 	try {
+ 		openmpt::interface::check_soundfile( mod );
+diff --git a/libopenmpt/libopenmpt_format_traits.cpp b/libopenmpt/libopenmpt_format_traits.cpp
+new file mode 100644
+index 0000000..a54389a
+--- /dev/null
++++ b/libopenmpt/libopenmpt_format_traits.cpp
+@@ -0,0 +1,27 @@
++/*
++ * libopenmpt_format_traits.cpp
++ * ----------------------------
++ * Purpose: OpenMPTKit extension: module_impl::get_format_traits.
++ *          The C entry points live in libopenmpt_c.cpp.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit.
++ * License: BSD (see LICENSE)
++ */
++
++#include "common/stdafx.h"
++
++#include "libopenmpt_internal.h"
++#include "libopenmpt.hpp"
++#include "libopenmpt_format_traits.h"
++
++#include "libopenmpt_impl.hpp"
++
++#include "soundlib/Sndfile.h"
++
++namespace openmpt {
++
++void module_impl::get_format_traits( ::openmpt_format_traits & traits ) const {
++	traits.type = static_cast<std::uint32_t>( m_sndFile->GetType() );
++	traits.vblank_timing = m_sndFile->m_playBehaviour[ OpenMPT::kMODVBlankTiming ] ? 1 : 0;
++}
++
++} // namespace openmpt
+diff --git a/libopenmpt/libopenmpt_format_traits.h b/libopenmpt/libopenmpt_format_traits.h
+new file mode 100644
+index 0000000..1116622
+--- /dev/null
++++ b/libopenmpt/libopenmpt_format_traits.h
+@@ -0,0 +1,36 @@
++/*
++ * libopenmpt_format_traits.h
++ * --------------------------
++ * Purpose: OpenMPTKit extension. What is needed to interpret effect
++ *          parameters: they mean different things in different formats.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit
++ *          (patches/06-format-traits.patch).
++ *          Like every other libopenmpt call, this must not run concurrently
++ *          with rendering on the same module.
++ * License: BSD (see LICENSE)
++ */
++
++#ifndef LIBOPENMPT_FORMAT_TRAITS_H
++#define LIBOPENMPT_FORMAT_TRAITS_H
++
++#include "libopenmpt.h"
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct openmpt_format_traits {
++	uint32_t type;         /* the MOD_TYPE_* bit from soundlib/Snd_defs.h that playback goes by */
++	int32_t vblank_timing; /* 1 if tempo effects set the speed instead (some MODs) */
++} openmpt_format_traits;
++
++/* Returns 1 on success, 0 on failure. */
++LIBOPENMPT_API int openmpt_module_get_format_traits( openmpt_module * mod, openmpt_format_traits * traits );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* LIBOPENMPT_FORMAT_TRAITS_H */
+diff --git a/libopenmpt/libopenmpt_impl.hpp b/libopenmpt/libopenmpt_impl.hpp
+index f1fe834..768a749 100644
+--- a/libopenmpt/libopenmpt_impl.hpp
++++ b/libopenmpt/libopenmpt_impl.hpp
+@@ -60,6 +60,7 @@ struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
+ struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
+ struct openmpt_timeline;    // OpenMPTKit: libopenmpt_song_timeline.h
+ struct openmpt_sample_info; // OpenMPTKit: libopenmpt_sample_data.h
++struct openmpt_format_traits; // OpenMPTKit: libopenmpt_format_traits.h
+ 
+ namespace openmpt {
+ 
+@@ -255,6 +256,8 @@ public:
+ 	std::int32_t read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const;
+ 	// OpenMPTKit channel-mute extension, see libopenmpt_channel_mute.cpp
+ 	bool set_channel_mute( std::int32_t channel, bool mute );
++	// OpenMPTKit format-traits extension, see libopenmpt_format_traits.cpp
++	void get_format_traits( ::openmpt_format_traits & traits ) const;
+ 	std::int32_t get_num_subsongs() const;
+ 	std::int32_t get_num_channels() const;
+ 	std::int32_t get_num_orders() const;

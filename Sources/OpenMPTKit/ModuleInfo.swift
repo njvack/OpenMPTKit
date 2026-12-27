@@ -32,6 +32,7 @@ public final class ModuleInfo: Sendable {
     /// How to interpret `VoiceState.period` for this module.
     public let pitchMode: PitchMode
 
+    private let effectDecoder: EffectDecoder
     private let module: Mutex<Module>
 
     public convenience init(url: URL) throws {
@@ -59,6 +60,7 @@ public final class ModuleInfo: Sendable {
         numPatterns = module.numPatterns
         durationSeconds = module.durationSeconds
         pitchMode = module.pitchMode
+        effectDecoder = module.effectDecoder
         self.module = Mutex(module)
     }
 
@@ -103,6 +105,21 @@ public final class ModuleInfo: Sendable {
 
     public func patternName(_ pattern: Int) -> String {
         module.withLock { $0.patternName(pattern) }
+    }
+
+    /// One cell of a pattern, decoded: what it does rather than how the
+    /// tracker writes it. Empty if there is no such cell. Safe from any thread.
+    public func cell(pattern: Int, row: Int, channel: Int) -> PatternCell {
+        module.withLock { $0.cell(pattern: pattern, row: row, channel: channel, decoder: effectDecoder) }
+    }
+
+    /// The cells of one row, one per channel, taking the lock once.
+    public func cells(pattern: Int, row: Int) -> [PatternCell] {
+        module.withLock { module in
+            (0..<numChannels).map {
+                module.cell(pattern: pattern, row: row, channel: $0, decoder: effectDecoder)
+            }
+        }
     }
 
     public func cellRaw(pattern: Int, row: Int, channel: Int, field: Module.CellField) -> UInt8 {
