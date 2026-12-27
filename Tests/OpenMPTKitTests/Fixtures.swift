@@ -131,3 +131,49 @@ extension Fixtures {
             .appending(path: "Sources/Clibopenmpt/test/\(name)")
     }
 }
+
+extension Fixtures {
+    /// An effect on channel 1 of a generated S3M.
+    struct S3MEffect {
+        let row: Int
+        /// The letter Scream Tracker shows, A–Z.
+        let command: Character
+        let parameter: UInt8
+    }
+
+    /// A 2-channel Scream Tracker 3 module with one 64-row pattern, played
+    /// twice, no samples, and `effects` on channel 1. Default speed 6,
+    /// tempo 125.
+    static func s3m(effects: [S3MEffect]) -> Data {
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
+        func pad(_ d: inout Data) { d.append(Data(count: (16 - d.count % 16) % 16)) }
+
+        var d = Data("OpenMPTKit S3M".utf8)
+        d.append(Data(count: 28 - d.count))
+        d.append(contentsOf: [0x1A, 16, 0, 0])
+        d.append(contentsOf: le16(4) + le16(0) + le16(1))        // orders, instruments, patterns
+        d.append(contentsOf: le16(0) + le16(0x1320) + le16(2))   // flags, ST3.20, unsigned samples
+        d.append(contentsOf: Array("SCRM".utf8))
+        d.append(contentsOf: [64, 6, 125, 0xB0, 0, 0])           // volume, speed, tempo, mix, clicks, pan
+        d.append(Data(count: 10))
+        d.append(contentsOf: [0, 8] + [UInt8](repeating: 0xFF, count: 30))  // channel settings: one left, one right
+        d.append(contentsOf: [0, 0, 0xFF, 0xFF])                 // order list
+        let pointerOffset = d.count
+        d.append(contentsOf: [0, 0])
+        pad(&d)
+        let paragraph = le16(d.count / 16)
+        d[pointerOffset] = paragraph[0]
+        d[pointerOffset + 1] = paragraph[1]
+
+        var rows: [UInt8] = []
+        for row in 0..<64 {
+            for effect in effects where effect.row == row {
+                rows += [0x80, effect.command.asciiValue! - 0x40, effect.parameter]  // channel 1, effect only
+            }
+            rows.append(0)
+        }
+        d.append(contentsOf: le16(rows.count + 2) + rows)
+        pad(&d)
+        return d
+    }
+}

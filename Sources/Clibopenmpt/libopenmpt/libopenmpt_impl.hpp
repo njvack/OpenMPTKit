@@ -253,6 +253,8 @@ public:
 	// OpenMPTKit sample-data extension, see libopenmpt_sample_data.cpp
 	bool get_sample_info( std::int32_t sample, ::openmpt_sample_info & info ) const;
 	std::int32_t read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const;
+	// OpenMPTKit channel-mute extension, see libopenmpt_channel_mute.cpp
+	bool set_channel_mute( std::int32_t channel, bool mute );
 	std::int32_t get_num_subsongs() const;
 	std::int32_t get_num_channels() const;
 	std::int32_t get_num_orders() const;

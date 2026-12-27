@@ -160,6 +160,24 @@ public final class Player: Sendable {
     public func setLooping(_ looping: Looping) { shared.send(.looping(looping)) }
     public func setRenderParameter(_ parameter: Module.RenderParameter) { shared.send(.renderParameter(parameter)) }
     public func setControl(_ control: Module.Control) { shared.send(.control(control)) }
+    /// Silence these pattern channels, 0-based, and let all others sound. To
+    /// solo a channel, mute every other one.
+    ///
+    /// Muted channels keep playing unheard, so the song itself doesn't
+    /// change and they come back in the right place. Their VU levels are 0
+    /// and their voices have `VoiceState.Flags.muted`. Channels that the file
+    /// mutes stay silent either way.
+    ///
+    /// - Precondition: every channel is in `0..<info.numChannels`.
+    public func setMutedChannels(_ channels: Set<Int>) {
+        for channel in channels {
+            precondition(
+                (0..<info.numChannels).contains(channel),
+                "channel \(channel) out of range 0..<\(info.numChannels)"
+            )
+        }
+        shared.send(.mutedChannels(ChannelMask(channels)))
+    }
     public func pause() { shared.send(.paused(true)) }
     /// Resume after `pause()`, or start again after `stop()`.
     public func resume() { shared.send(.paused(false)) }

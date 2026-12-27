@@ -19,6 +19,7 @@
 #include "libopenmpt_voice_state.h"
 #include "libopenmpt_song_timeline.h"
 #include "libopenmpt_sample_data.h"
+#include "libopenmpt_channel_mute.h"
 
 #include "libopenmpt_impl.hpp"
 #include "libopenmpt_ext_impl.hpp"
@@ -1154,6 +1155,15 @@ int32_t openmpt_module_read_sample_data( openmpt_module * mod, int32_t sample, i
 	try {
 		openmpt::interface::check_soundfile( mod );
 		return mod->impl->read_sample_data( sample, channel, frames, capacity );
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int mute ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->set_channel_mute( channel, mute != 0 ) ? 1 : 0;
 	} catch ( ... ) {
 		openmpt::report_exception( __func__, mod );
 	}

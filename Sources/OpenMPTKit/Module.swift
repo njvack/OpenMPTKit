@@ -431,6 +431,19 @@ public final class Module {
         }
     }
 
+    /// Silence a pattern channel and its background voices, or let them sound
+    /// again. The channel keeps playing unheard, effects included, so the
+    /// song itself doesn't change: tempo changes and jumps on a muted channel
+    /// still happen. Channels that the file mutes stay silent either way.
+    ///
+    /// Survives seeking. Doesn't allocate.
+    ///
+    /// - Precondition: `channel` is in `0..<numChannels`.
+    public func setMuted(_ isMuted: Bool, channel: Int) {
+        precondition((0..<numChannels).contains(channel), "channel \(channel) out of range 0..<\(numChannels)")
+        _ = openmpt_module_set_channel_mute(handle, Int32(channel), isMuted ? 1 : 0)
+    }
+
     /// Render `frameCount` stereo frames of float audio into the supplied
     /// (already-allocated) left/right buffers. Returns the number of frames
     /// actually rendered — `0` means end of song.

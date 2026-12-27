@@ -279,3 +279,17 @@ private final class Received: Sendable {
     func append(_ e: PlaybackEvent) { events.withLock { $0.append(e) } }
     var all: [PlaybackEvent] { events.withLock { $0 } }
 }
+
+@Test func mutedChannelsReplaceTheLastSet() throws {
+    let h = try Harness()
+    h.shared.send(.mutedChannels(ChannelMask([0, 2])))
+    h.run(seconds: 0.5)
+    #expect(h.state().voices.prefix(4).map { $0.flags.contains(.muted) } == [true, false, true, false])
+    h.shared.send(.mutedChannels(ChannelMask([0, 1, 2, 3])))
+    h.run(seconds: 0.5)
+    #expect(h.left.allSatisfy { abs($0) < 1e-4 })
+    #expect(h.state().channelVU.allSatisfy { $0.left < 0.05 && $0.right < 0.05 })
+    h.shared.send(.mutedChannels(ChannelMask()))
+    h.run(seconds: 0.5)
+    #expect(h.left.contains { abs($0) > 1e-3 })
+}

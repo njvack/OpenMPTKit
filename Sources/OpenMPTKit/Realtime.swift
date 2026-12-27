@@ -112,8 +112,26 @@ enum Command: Sendable {
     case looping(Looping)
     case renderParameter(Module.RenderParameter)
     case control(Module.Control)
+    case mutedChannels(ChannelMask)
     case paused(Bool)
     case stop
+}
+
+/// A set of pattern channels that fits in a command without allocating.
+struct ChannelMask: Sendable, Hashable {
+    /// libopenmpt's limit on mixer channels; pattern channels are fewer.
+    static let capacity = 256
+    private var words: SIMD4<UInt64> = .zero
+
+    init(_ channels: some Sequence<Int> = []) {
+        for channel in channels {
+            words[channel / 64] |= 1 << UInt64(channel % 64)
+        }
+    }
+
+    func contains(_ channel: Int) -> Bool {
+        words[channel / 64] & (1 << UInt64(channel % 64)) != 0
+    }
 }
 
 typealias CommandQueue = FixedQueue<Command>
@@ -512,6 +530,7 @@ final class RealtimeCore {
     private var lastRow: Int32 = -1
     private var lastSubsong: Int32 = .min
     private var looper: Looper
+    private var mutedChannels = ChannelMask()
     /// Events dropped because both event queues were full (should stay 0).
     private(set) var droppedEvents = 0
 
@@ -640,6 +659,11 @@ final class RealtimeCore {
                 renderer.setRenderParameter(p)
             case .control(let c):
                 renderer.setControl(c)
+            case .mutedChannels(let muted):
+                for channel in 0..<renderer.numChannels where muted.contains(channel) != mutedChannels.contains(channel) {
+                    renderer.setMuted(muted.contains(channel), channel: channel)
+                }
+                mutedChannels = muted
             case .paused(let p):
                 if p && !paused {
                     paused = true

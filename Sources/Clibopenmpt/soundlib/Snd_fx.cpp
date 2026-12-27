@@ -6361,7 +6361,8 @@ void CSoundFile::SetTempo(PlayState &playState, TEMPO param, bool setFromUI) con
 
 void CSoundFile::PatternLoop(PlayState &state, CHANNELINDEX nChn, ModCommand::PARAM param) const
 {
-	if(m_playBehaviour[kST3NoMutedChannels] && state.Chn[nChn].dwFlags[CHN_MUTE | CHN_SYNCMUTE])
+	// OpenMPTKit channel-mute extension: look at the mute flag from the file, not at a mute by the listener.
+	if(m_playBehaviour[kST3NoMutedChannels] && ChnSettings[nChn].dwFlags[CHN_MUTE])
 		return;  // not even effects are processed on muted S3M channels
 
 	// ST3 doesn't have per-channel pattern loop memory.
