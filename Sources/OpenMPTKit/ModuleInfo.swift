@@ -16,16 +16,38 @@ public final class ModuleInfo: Sendable {
     public let typeLong: String
     public let tracker: String
     public let date: String
+    /// The song message, or the instrument or sample names if there is none.
+    /// See `rawMessage`.
     public let message: String
+    /// The song message, or empty if the file has none.
+    public let rawMessage: String
+    /// Problems libopenmpt found while loading, in English, each starting
+    /// with its severity ("warning: Plugin not found: Echo").
+    public let warnings: [String]
+    /// The format the file was converted from, like `type`, if `type` is one
+    /// that holds converted modules (such as MO3 or GDM). Otherwise empty.
+    public let originalType: String
+    public let originalTypeLong: String
+    /// The wrapper around the module, such as "umx", or empty.
+    public let container: String
+    public let containerLong: String
 
     public let numChannels: Int
     public let numSubsongs: Int
     public let sampleNames: [String]
     public let instrumentNames: [String]
     public let subsongNames: [String]
+    /// Names of the pattern channels. Mostly empty: only some formats have
+    /// them.
+    public let channelNames: [String]
+    /// The name of the pattern at each order, and "+++ skip" or "--- stop"
+    /// for markers. Mostly empty: only some formats have pattern names.
+    public let orderNames: [String]
     /// Pattern index for each order. Negative or out-of-range values are
-    /// separator / end-of-song markers.
+    /// separator / end-of-song markers; `orderEntries` tells them apart.
     public let orders: [Int]
+    /// What to do at each order: play a pattern, skip ahead or stop.
+    public let orderEntries: [Module.OrderEntry]
     public let numPatterns: Int
     /// Duration of the default subsong, in seconds.
     public let durationSeconds: Double
@@ -51,12 +73,21 @@ public final class ModuleInfo: Sendable {
         tracker = module.tracker
         date = module.date
         message = module.message
+        rawMessage = module.rawMessage
+        warnings = module.warnings
+        originalType = module.originalType
+        originalTypeLong = module.originalTypeLong
+        container = module.container
+        containerLong = module.containerLong
         numChannels = module.numChannels
         numSubsongs = module.numSubsongs
         sampleNames = module.sampleNames
         instrumentNames = module.instrumentNames
         subsongNames = module.subsongNames
+        channelNames = module.channelNames
+        orderNames = module.orderNames
         orders = (0..<module.numOrders).map { module.patternForOrder($0) }
+        orderEntries = (0..<module.numOrders).map { module.orderEntry($0) }
         numPatterns = module.numPatterns
         durationSeconds = module.durationSeconds
         pitchMode = module.pitchMode
