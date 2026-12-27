@@ -44,7 +44,9 @@ public final class ModuleInfo: Sendable {
     /// for markers. Mostly empty: only some formats have pattern names.
     public let orderNames: [String]
     /// Pattern index for each order. Negative or out-of-range values are
-    /// separator / end-of-song markers; `orderEntries` tells them apart.
+    /// separator / end-of-song markers; `orderEntries` tells them apart. An MPTM
+    /// file can have more order lists, for some of its subsongs; this is the
+    /// first. `timeline(subsong:)` covers them all.
     public let orders: [Int]
     /// What to do at each order: play a pattern, skip ahead or stop.
     public let orderEntries: [Module.OrderEntry]

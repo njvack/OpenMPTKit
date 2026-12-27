@@ -408,7 +408,7 @@ public final class Module {
         let rows = played.map {
             SongTimeline.Row(
                 order: Int($0.order),
-                pattern: patternForOrder(Int($0.order)),
+                pattern: Int($0.pattern),
                 row: Int($0.row),
                 startSeconds: $0.seconds
             )

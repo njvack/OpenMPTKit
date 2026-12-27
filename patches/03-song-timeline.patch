@@ -3,11 +3,13 @@ Expose the played row sequence of a sub-song (OpenMPTKit extension).
 Adds, in the new header libopenmpt/libopenmpt_song_timeline.h:
 
 - openmpt_module_get_timeline(): every row of a sub-song in the order it
-  plays, with its start time, plus the loop point (the row playback would
+  plays, with its pattern and start time, plus the loop point (the row playback would
   return to) and the duration. Pattern breaks, position jumps, pattern
   loops and tempo changes are applied, because it comes from the same
   sequencer pass libopenmpt uses for the song length
-  (CSoundFile::GetLength), run once without rendering.
+  (CSoundFile::GetLength), run once without rendering. The pass goes through
+  all sub-songs of the order list, like the one that lists them, so a
+  sub-song ends where it runs into the rows of an earlier one.
 - openmpt_timeline_free() to release the row array.
 
 The public API can almost do this with openmpt_module_get_time_at_position,
@@ -85,10 +87,10 @@ index 3ba86e3..dbad727 100644
  	std::int32_t get_num_orders() const;
 diff --git a/libopenmpt/libopenmpt_song_timeline.cpp b/libopenmpt/libopenmpt_song_timeline.cpp
 new file mode 100644
-index 0000000..25178b3
+index 0000000..a4909e3
 --- /dev/null
 +++ b/libopenmpt/libopenmpt_song_timeline.cpp
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,107 @@
 +/*
 + * libopenmpt_song_timeline.cpp
 + * ----------------------------
@@ -119,9 +121,33 @@ index 0000000..25178b3
 +
 +namespace {
 +
++// Collects the rows of one sub-song while GetLength goes through all sub-songs
++// of a sequence, in the order that they are listed.
++struct row_recorder {
++	struct start {
++		std::int32_t order;
++		std::int32_t row;
++	};
++	const OpenMPT::ModSequence & orders;
++	std::vector<start> starts; // of each sub-song in the sequence
++	std::size_t wanted;        // index into starts
++	std::size_t current = 0;
++	std::vector<::openmpt_timeline_row> rows;
++};
++
 +void record_row( void * context, OpenMPT::ORDERINDEX order, OpenMPT::ROWINDEX row, double seconds ) {
-+	auto & rows = *static_cast<std::vector<::openmpt_timeline_row> *>( context );
-+	rows.push_back( ::openmpt_timeline_row{ static_cast<std::int32_t>( order ), static_cast<std::int32_t>( row ), seconds } );
++	auto & recorder = *static_cast<row_recorder *>( context );
++	// A sub-song starts at a row that none before it played, so the first time
++	// that row turns up is where the sub-song starts.
++	for ( std::size_t i = recorder.current + 1; i < recorder.starts.size(); ++i ) {
++		if ( recorder.starts[i].order == order && recorder.starts[i].row == static_cast<std::int32_t>( row ) ) {
++			recorder.current = i;
++			break;
++		}
++	}
++	if ( recorder.current == recorder.wanted ) {
++		recorder.rows.push_back( ::openmpt_timeline_row{ static_cast<std::int32_t>( order ), static_cast<std::int32_t>( recorder.orders[order] ), static_cast<std::int32_t>( row ), seconds } );
++	}
 +}
 +
 +} // namespace
@@ -135,11 +161,23 @@ index 0000000..25178b3
 +	}
 +	const subsong_data & song = subsongs[subsong];
 +
-+	std::vector<::openmpt_timeline_row> rows;
-+	OpenMPT::GetLengthTarget target = OpenMPT::GetLengthTarget().StartPos( static_cast<OpenMPT::SEQUENCEINDEX>( song.sequence ), static_cast<OpenMPT::ORDERINDEX>( song.start_order ), static_cast<OpenMPT::ROWINDEX>( song.start_row ) );
++	row_recorder recorder{ m_sndFile->Order( static_cast<OpenMPT::SEQUENCEINDEX>( song.sequence ) ), {}, 0 };
++	for ( std::int32_t i = 0; i < static_cast<std::int32_t>( subsongs.size() ); ++i ) {
++		if ( subsongs[i].sequence != song.sequence ) {
++			continue;
++		}
++		if ( i == subsong ) {
++			recorder.wanted = recorder.starts.size();
++		}
++		recorder.starts.push_back( { subsongs[i].start_order, subsongs[i].start_row } );
++	}
++	// The same pass as get_subsongs(). Starting from the sub-song itself would
++	// not do: a sub-song also ends where it runs into the rows of an earlier one.
++	OpenMPT::GetLengthTarget target = OpenMPT::GetLengthTarget( true ).StartPos( static_cast<OpenMPT::SEQUENCEINDEX>( song.sequence ), 0, 0 );
 +	target.rowCallback = &record_row;
-+	target.rowCallbackContext = &rows;
-+	const OpenMPT::GetLengthType length = m_sndFile->GetLength( OpenMPT::eNoAdjust, target ).back();
++	target.rowCallbackContext = &recorder;
++	m_sndFile->GetLength( OpenMPT::eNoAdjust, target );
++	const std::vector<::openmpt_timeline_row> & rows = recorder.rows;
 +
 +	if ( rows.size() > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ) {
 +		throw std::bad_alloc();
@@ -153,19 +191,19 @@ index 0000000..25178b3
 +		timeline.rows = static_cast<::openmpt_timeline_row *>( buffer );
 +	}
 +	timeline.count = static_cast<std::int32_t>( rows.size() );
-+	const bool has_restart = length.restartOrder != OpenMPT::ORDERINDEX_INVALID && length.restartRow != OpenMPT::ROWINDEX_INVALID;
-+	timeline.restart_order = has_restart ? static_cast<std::int32_t>( length.restartOrder ) : -1;
-+	timeline.restart_row = has_restart ? static_cast<std::int32_t>( length.restartRow ) : -1;
-+	timeline.duration = length.duration;
++	const bool has_restart = song.restart_order != OpenMPT::ORDERINDEX_INVALID && song.restart_row != static_cast<std::int32_t>( OpenMPT::ROWINDEX_INVALID );
++	timeline.restart_order = has_restart ? song.restart_order : -1;
++	timeline.restart_row = has_restart ? song.restart_row : -1;
++	timeline.duration = song.duration;
 +}
 +
 +} // namespace openmpt
 diff --git a/libopenmpt/libopenmpt_song_timeline.h b/libopenmpt/libopenmpt_song_timeline.h
 new file mode 100644
-index 0000000..ee3510e
+index 0000000..0b24e93
 --- /dev/null
 +++ b/libopenmpt/libopenmpt_song_timeline.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,58 @@
 +/*
 + * libopenmpt_song_timeline.h
 + * --------------------------
@@ -192,14 +230,17 @@ index 0000000..ee3510e
 +/* One played row. */
 +typedef struct openmpt_timeline_row {
 +	int32_t order;
++	int32_t pattern; /* at that order, in the sub-song's own order list */
 +	int32_t row;
 +	double seconds; /* start time of the row from the start of the sub-song */
 +} openmpt_timeline_row;
 +
 +/* Every row of a sub-song in play order, following pattern breaks, position
 + * jumps and pattern loops (a looped row appears once per pass). The song ends
-+ * when playback would reach a row it has already played; restart_order and
-+ * restart_row are that row (the loop point), or -1 if there is none. */
++ * when playback would reach a row that it, or an earlier sub-song of the same
++ * order list, has already played; restart_order and restart_row are that row,
++ * or -1 if there is none. If it is one of this sub-song's rows, it is the loop
++ * point. */
 +typedef struct openmpt_timeline {
 +	openmpt_timeline_row * rows; /* allocated by libopenmpt; release with openmpt_timeline_free */
 +	int32_t count;
