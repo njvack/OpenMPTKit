@@ -40,10 +40,48 @@ public struct SongTimeline: Sendable, Hashable {
     /// case `rows` stops where evaluation gave up.
     public let durationSeconds: Double
 
-    public init(rows: [Row], loopStartIndex: Int?, durationSeconds: Double) {
+    /// Whether the song was written to loop: it jumps back with a position
+    /// jump, or restarts somewhere after its beginning. `false` for a song
+    /// that runs off the end of its order list, which only starts over
+    /// because trackers go around.
+    public let isWrittenToLoop: Bool
+
+    public init(rows: [Row], loopStartIndex: Int?, durationSeconds: Double, isWrittenToLoop: Bool = false) {
         self.rows = rows
         self.loopStartIndex = loopStartIndex
         self.durationSeconds = durationSeconds
+        self.isWrittenToLoop = isWrittenToLoop
+    }
+
+    // MARK: - Looping
+
+    /// Length of the song played with `looping`, including the repeats and
+    /// the fade. `nil` if it never ends or its length can't be worked out.
+    ///
+    /// Assumes every time around the loop takes as long as the first, which
+    /// is off for songs whose tempo at the end differs from the tempo they
+    /// first reached the loop point with.
+    public func durationSeconds(looping: Looping) -> Double? {
+        guard case .repeats(let count, let fadeOut) = looping, durationSeconds.isFinite else {
+            return nil
+        }
+        guard let loop = loopSection else {
+            return durationSeconds
+        }
+        return durationSeconds + Double(max(0, count)) * loop.length + max(0, fadeOut)
+    }
+
+    /// Where in the first time through the song `seconds` of playing is,
+    /// for showing a position in a song that loops forever.
+    public func secondsInFirstPass(at seconds: Double) -> Double {
+        guard let loop = loopSection else {
+            return seconds
+        }
+        return seconds - Double(loop.loops(atSeconds: seconds)) * loop.length
+    }
+
+    var loopSection: LoopSection? {
+        loopStartIndex.flatMap { LoopSection(start: rows[$0].startSeconds, end: durationSeconds) }
     }
 
     // MARK: - Lookup

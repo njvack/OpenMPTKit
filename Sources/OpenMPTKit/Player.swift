@@ -58,7 +58,7 @@ public final class Player: Sendable {
         } ?? 0
         let shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: voicesPerSlot, sampleRate: sampleRate)
         self.shared = shared
-        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared))
+        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared, loop: info.timeline()?.loopSection))
         pump = Task.detached(priority: .userInitiated) { [shared] in
             await shared.runEventPump(now: HostClock.now)
         }
@@ -138,12 +138,26 @@ public final class Player: Sendable {
 
     // MARK: - Control
 
+    /// Seek to a time counted from the start of the song. Times after the
+    /// first time through land in a repeat or in the fade, as
+    /// `setLooping(_:)` has them.
     public func seek(toSeconds seconds: Double) { shared.send(.seekSeconds(seconds)) }
+    /// Seek to a position in the first time through the song. The song then
+    /// has all of its repeats ahead of it.
     public func seek(order: Int, row: Int = 0) { shared.send(.seekOrderRow(order: order, row: row)) }
-    /// `-1` plays all subsongs consecutively.
-    public func selectSubsong(_ subsong: Int) { shared.send(.selectSubsong(subsong)) }
-    /// `0` plays once, `-1` loops forever, `n` repeats n times.
-    public func setRepeatCount(_ count: Int) { shared.send(.repeatCount(count)) }
+    /// `-1` plays all subsongs consecutively, which needs looping to be
+    /// `.once` to get past the first. Works out where the subsong
+    /// loops on the calling thread, which takes a few milliseconds.
+    public func selectSubsong(_ subsong: Int) {
+        let isSingle = (0..<info.numSubsongs).contains(subsong)
+        let loop = isSingle ? info.timeline(subsong: subsong)?.loopSection : nil
+        shared.send(.selectSubsong(subsong, loop: loop))
+    }
+    /// What to do at the song's loop point. The default is `.once`. Can be
+    /// changed while playing: a song that has already repeated more often
+    /// than the new setting asks for ends, or starts to fade, the next time
+    /// it gets to its loop point.
+    public func setLooping(_ looping: Looping) { shared.send(.looping(looping)) }
     public func setRenderParameter(_ parameter: Module.RenderParameter) { shared.send(.renderParameter(parameter)) }
     public func setControl(_ control: Module.Control) { shared.send(.control(control)) }
     public func pause() { shared.send(.paused(true)) }

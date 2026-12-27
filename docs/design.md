@@ -98,3 +98,11 @@ A player needs the whole song up front: which rows play in what order, when, and
 `patches/03-song-timeline.patch` instead hooks the sequencer pass libopenmpt already runs for song length (`CSoundFile::GetLength` in `soundlib/Snd_fx.cpp`). `GetLengthTarget` gains an optional C-style row callback, which `GetLength` calls once per played row with the time it starts. The new `libopenmpt_song_timeline.cpp` collects the rows and returns them through `openmpt_module_get_timeline()`, with the loop point (`restartOrder`/`restartRow`) and duration from the same pass. The same 8,192-row module takes about 1 ms.
 
 The rows match what rendering plays: a test renders libopenmpt's test modules tick by tick and compares. Start times share `GetLength`'s accuracy: exact to the frame on the MOD, S3M and XM test files, but about 11% off on `test.mptm`. The Swift side, `SongTimeline`, maps each row's order to its pattern and turns the loop point into an index into `rows`.
+
+## Looping
+
+A song (or subsong) has exactly one loop. Position jumps are unconditional, so playback always ends up going around a single stretch of rows, possibly after an intro. Pattern loops (`E6x`, `SBx`) are finite and already part of the played rows. Rows the jumps never reach aren't later parts of the song: libopenmpt lists them as further subsongs.
+
+`Looping` says how often to go around and whether to fade. libopenmpt does the repeating through its repeat count, and `Looper` watches that count on the render thread to know when the last repeat is over. The fade is ours: a gain ramp over the next trip around, so the music carries on underneath it. libopenmpt's own `play.at_end` fade starts after the song has stopped.
+
+Every song has a loop point, because trackers start over at the end of the order list. `SongTimeline.isWrittenToLoop` separates songs that jump back on purpose, or restart after an intro, from ones that just run out, so an app can play the second kind once. It's a guess at the composer's intent: a song with no jump may still have been meant to go around.
