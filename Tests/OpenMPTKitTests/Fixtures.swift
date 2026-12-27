@@ -121,3 +121,13 @@ extension Fixtures {
         return d
     }
 }
+
+extension Fixtures {
+    /// One of the BSD-licensed test modules libopenmpt ships: `test.mod`,
+    /// `test.s3m`, `test.xm` or `test.mptm`.
+    static func vendoredModule(_ name: String) -> URL {
+        URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Sources/Clibopenmpt/test/\(name)")
+    }
+}

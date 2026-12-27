@@ -4,12 +4,6 @@ import Testing
 
 private let rowSeconds = 0.12  // speed 6, tempo 125
 
-private func vendoredModule(_ name: String) -> URL {
-    URL(filePath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Sources/Clibopenmpt/test/\(name)")
-}
-
 private func positions(_ timeline: SongTimeline) -> [[Int]] {
     timeline.rows.map { [$0.order, $0.row] }
 }
@@ -103,7 +97,7 @@ private func positions(_ timeline: SongTimeline) -> [[Int]] {
 
 @Test(arguments: ["test.mod", "test.s3m", "test.xm", "test.mptm"])
 func vendoredModulesHaveOrderedTimelines(name: String) throws {
-    let mod = try Module(url: vendoredModule(name))
+    let mod = try Module(url: Fixtures.vendoredModule(name))
     let timeline = try #require(mod.timeline())
 
     #expect(!timeline.rows.isEmpty)
@@ -150,9 +144,9 @@ private func renderedRows(_ mod: Module, limit: Int) -> [(order: Int, row: Int, 
 
 @Test(arguments: ["test.mod", "test.s3m", "test.xm", "test.mptm"])
 func timelineMatchesWhatRenderingPlays(name: String) throws {
-    let timeline = try #require(try Module(url: vendoredModule(name)).timeline())
+    let timeline = try #require(try Module(url: Fixtures.vendoredModule(name)).timeline())
     let limit = min(timeline.rows.count, 300)
-    let played = renderedRows(try Module(url: vendoredModule(name)), limit: limit)
+    let played = renderedRows(try Module(url: Fixtures.vendoredModule(name)), limit: limit)
 
     #expect(played.count == limit)
     for (expected, actual) in zip(timeline.rows, played) {

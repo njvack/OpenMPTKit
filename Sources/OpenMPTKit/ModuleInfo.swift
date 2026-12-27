@@ -74,6 +74,19 @@ public final class ModuleInfo: Sendable {
         module.withLock { $0.timeline(subsong: subsong) }
     }
 
+    // MARK: - Samples
+
+    /// The waveform of a sample, for drawing. `nil` if there is no such
+    /// sample or it has no waveform (an empty slot, or an OPL instrument).
+    /// Safe from any thread. Copies the whole sample, which can be megabytes,
+    /// so keep the result rather than asking every frame.
+    ///
+    /// - Parameter sample: 1-based, like `VoiceState.sample`. It counts
+    ///   samples, not instruments: `sampleNames[sample - 1]` is its name.
+    public func sampleData(_ sample: Int) -> SampleData? {
+        module.withLock { $0.sampleData(sample) }
+    }
+
     // MARK: - Pattern data
 
     public func rowsInPattern(_ pattern: Int) -> Int {

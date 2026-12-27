@@ -1,0 +1,222 @@
+Expose sample waveforms (OpenMPTKit extension).
+
+Adds, in the new header libopenmpt/libopenmpt_sample_data.h:
+
+- openmpt_module_get_sample_info(): length, channels, bit depth, loop and
+  sustain loop points, and the rate at which middle C plays the sample.
+- openmpt_module_read_sample_data(): copies one channel of a sample's
+  waveform as floats.
+
+libopenmpt's public API has sample names but no sample data. A visualizer
+needs it to draw a waveform under the play position from
+openmpt_module_get_voice_states().
+
+Upstream files gain only declarations in libopenmpt_impl.hpp, and two C
+wrappers plus an include in libopenmpt_c.cpp. The implementation lives in
+the new file libopenmpt/libopenmpt_sample_data.cpp.
+
+diff --git a/libopenmpt/libopenmpt_c.cpp b/libopenmpt/libopenmpt_c.cpp
+index c7ae904..9df6aba 100644
+--- a/libopenmpt/libopenmpt_c.cpp
++++ b/libopenmpt/libopenmpt_c.cpp
+@@ -18,6 +18,7 @@
+ #include "libopenmpt_ext.h"
+ #include "libopenmpt_voice_state.h"
+ #include "libopenmpt_song_timeline.h"
++#include "libopenmpt_sample_data.h"
+ 
+ #include "libopenmpt_impl.hpp"
+ #include "libopenmpt_ext_impl.hpp"
+@@ -1137,6 +1138,27 @@ void openmpt_timeline_free( openmpt_timeline * timeline ) {
+ 	timeline->rows = nullptr;
+ 	timeline->count = 0;
+ }
++int openmpt_module_get_sample_info( openmpt_module * mod, int32_t sample, openmpt_sample_info * info ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		if ( !info ) {
++			return 0;
++		}
++		return mod->impl->get_sample_info( sample, *info ) ? 1 : 0;
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
++int32_t openmpt_module_read_sample_data( openmpt_module * mod, int32_t sample, int32_t channel, float * frames, int32_t capacity ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		return mod->impl->read_sample_data( sample, channel, frames, capacity );
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
+ int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
+ 	try {
+ 		openmpt::interface::check_soundfile( mod );
+diff --git a/libopenmpt/libopenmpt_impl.hpp b/libopenmpt/libopenmpt_impl.hpp
+index dbad727..b8a02db 100644
+--- a/libopenmpt/libopenmpt_impl.hpp
++++ b/libopenmpt/libopenmpt_impl.hpp
+@@ -59,6 +59,7 @@ struct DithersWrapperOpenMPT;
+ struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
+ struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
+ struct openmpt_timeline;    // OpenMPTKit: libopenmpt_song_timeline.h
++struct openmpt_sample_info; // OpenMPTKit: libopenmpt_sample_data.h
+ 
+ namespace openmpt {
+ 
+@@ -249,6 +250,9 @@ public:
+ 	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
+ 	// OpenMPTKit song-timeline extension, see libopenmpt_song_timeline.cpp
+ 	void get_timeline( std::int32_t subsong, ::openmpt_timeline & timeline ) const;
++	// OpenMPTKit sample-data extension, see libopenmpt_sample_data.cpp
++	bool get_sample_info( std::int32_t sample, ::openmpt_sample_info & info ) const;
++	std::int32_t read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const;
+ 	std::int32_t get_num_subsongs() const;
+ 	std::int32_t get_num_channels() const;
+ 	std::int32_t get_num_orders() const;
+diff --git a/libopenmpt/libopenmpt_sample_data.cpp b/libopenmpt/libopenmpt_sample_data.cpp
+new file mode 100644
+index 0000000..62bac46
+--- /dev/null
++++ b/libopenmpt/libopenmpt_sample_data.cpp
+@@ -0,0 +1,77 @@
++/*
++ * libopenmpt_sample_data.cpp
++ * --------------------------
++ * Purpose: OpenMPTKit extension: module_impl sample accessors.
++ *          The C entry points live in libopenmpt_c.cpp.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit.
++ * License: BSD (see LICENSE)
++ */
++
++#include "common/stdafx.h"
++
++#include "libopenmpt_internal.h"
++#include "libopenmpt.hpp"
++#include "libopenmpt_sample_data.h"
++
++#include "libopenmpt_impl.hpp"
++
++#include "soundlib/Sndfile.h"
++
++#include <algorithm>
++
++namespace openmpt {
++
++static const OpenMPT::ModSample * find_sample( const OpenMPT::CSoundFile & sndFile, std::int32_t sample ) {
++	if ( sample < 1 || sample > sndFile.GetNumSamples() ) {
++		return nullptr;
++	}
++	const OpenMPT::ModSample & smp = sndFile.GetSample( static_cast<OpenMPT::SAMPLEINDEX>( sample ) );
++	if ( smp.uFlags[ OpenMPT::CHN_ADLIB ] || !smp.HasSampleData() ) {
++		return nullptr;
++	}
++	return &smp;
++}
++
++bool module_impl::get_sample_info( std::int32_t sample, ::openmpt_sample_info & info ) const {
++	info = ::openmpt_sample_info{};
++	const OpenMPT::ModSample * smp = find_sample( *m_sndFile, sample );
++	if ( !smp ) {
++		return false;
++	}
++	info.length = static_cast<std::int32_t>( smp->nLength );
++	info.channels = smp->GetNumChannels();
++	info.bits = smp->GetElementarySampleSize() * 8;
++	if ( smp->uFlags[ OpenMPT::CHN_LOOP ] ) info.flags |= OPENMPT_SAMPLE_LOOP;
++	if ( smp->uFlags[ OpenMPT::CHN_PINGPONGLOOP ] ) info.flags |= OPENMPT_SAMPLE_PINGPONG_LOOP;
++	if ( smp->uFlags[ OpenMPT::CHN_SUSTAINLOOP ] ) info.flags |= OPENMPT_SAMPLE_SUSTAIN;
++	if ( smp->uFlags[ OpenMPT::CHN_PINGPONGSUSTAIN ] ) info.flags |= OPENMPT_SAMPLE_PINGPONG_SUSTAIN;
++	info.loop_start = static_cast<std::int32_t>( smp->nLoopStart );
++	info.loop_end = static_cast<std::int32_t>( smp->nLoopEnd );
++	info.sustain_start = static_cast<std::int32_t>( smp->nSustainStart );
++	info.sustain_end = static_cast<std::int32_t>( smp->nSustainEnd );
++	info.rate = static_cast<std::int32_t>( smp->GetSampleRate( m_sndFile->GetType() ) );
++	return true;
++}
++
++std::int32_t module_impl::read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const {
++	const OpenMPT::ModSample * smp = find_sample( *m_sndFile, sample );
++	if ( !smp || !frames || capacity <= 0 || channel < 0 || channel >= smp->GetNumChannels() ) {
++		return 0;
++	}
++	const std::int32_t count = std::min( capacity, static_cast<std::int32_t>( smp->nLength ) );
++	const std::size_t stride = smp->GetNumChannels();
++	if ( smp->GetElementarySampleSize() == 2 ) {
++		const OpenMPT::int16 * in = smp->sample16() + channel;
++		for ( std::int32_t i = 0; i < count; ++i ) {
++			frames[ i ] = in[ i * stride ] * ( 1.0f / 32768.0f );
++		}
++	} else {
++		const OpenMPT::int8 * in = smp->sample8() + channel;
++		for ( std::int32_t i = 0; i < count; ++i ) {
++			frames[ i ] = in[ i * stride ] * ( 1.0f / 128.0f );
++		}
++	}
++	return count;
++}
++
++} // namespace openmpt
+diff --git a/libopenmpt/libopenmpt_sample_data.h b/libopenmpt/libopenmpt_sample_data.h
+new file mode 100644
+index 0000000..3d6f8dd
+--- /dev/null
++++ b/libopenmpt/libopenmpt_sample_data.h
+@@ -0,0 +1,54 @@
++/*
++ * libopenmpt_sample_data.h
++ * ------------------------
++ * Purpose: OpenMPTKit extension. Read-only access to the module's samples:
++ *          waveform, loop points and playback rate.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit
++ *          (patches/04-sample-data.patch).
++ *          Like every other libopenmpt call, these functions must not run
++ *          concurrently with rendering on the same module.
++ * License: BSD (see LICENSE)
++ */
++
++#ifndef LIBOPENMPT_SAMPLE_DATA_H
++#define LIBOPENMPT_SAMPLE_DATA_H
++
++#include "libopenmpt.h"
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* openmpt_sample_info.flags */
++#define OPENMPT_SAMPLE_LOOP             0x01 /* loop_start/loop_end are in use */
++#define OPENMPT_SAMPLE_PINGPONG_LOOP    0x02 /* the loop is bidirectional */
++#define OPENMPT_SAMPLE_SUSTAIN          0x04 /* sustain_start/sustain_end are in use */
++#define OPENMPT_SAMPLE_PINGPONG_SUSTAIN 0x08 /* the sustain loop is bidirectional */
++
++typedef struct openmpt_sample_info {
++	int32_t length;        /* in frames */
++	int32_t channels;      /* 1 or 2 */
++	int32_t bits;          /* 8 or 16 */
++	int32_t flags;         /* OPENMPT_SAMPLE_* */
++	int32_t loop_start;    /* in frames */
++	int32_t loop_end;      /* in frames, exclusive */
++	int32_t sustain_start; /* in frames */
++	int32_t sustain_end;   /* in frames, exclusive */
++	int32_t rate;          /* frames per second when middle C is played */
++} openmpt_sample_info;
++
++/* Describes `sample` (1-based). Returns 1 on success, 0 if there is no such
++ * sample or it has no waveform (an empty slot or an OPL instrument). */
++LIBOPENMPT_API int openmpt_module_get_sample_info( openmpt_module * mod, int32_t sample, openmpt_sample_info * info );
++
++/* Copies one channel (0-based) of `sample` (1-based) into `frames`, scaled to
++ * -1.0..1.0, up to `capacity` frames. Returns the number of frames copied. */
++LIBOPENMPT_API int32_t openmpt_module_read_sample_data( openmpt_module * mod, int32_t sample, int32_t channel, float * frames, int32_t capacity );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* LIBOPENMPT_SAMPLE_DATA_H */
