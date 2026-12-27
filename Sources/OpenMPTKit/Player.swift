@@ -191,6 +191,26 @@ public final class Player: Sendable {
     /// call every display frame; don't call it when nothing is on screen.
     public var state: PlaybackState { shared.state(atHostTime: HostClock.now()) }
 
+    /// The most frames `recentOutput(frames:)` can return.
+    public static let maxRecentOutputFrames = PlayerShared.maxOutputWindow
+
+    /// The last `frames` frames of audio you have heard, oldest first, for an
+    /// oscilloscope or a spectrum. Latency-compensated like `state`, so it
+    /// lines up with the pattern view. Silent while nothing is playing.
+    ///
+    /// This is the player's own output at `sampleRate`, before any volume or
+    /// effects in the audio engine. Safe from any thread, and cheap enough to
+    /// call every display frame.
+    ///
+    /// - Precondition: `frames` is in `1...maxRecentOutputFrames`.
+    public func recentOutput(frames: Int) -> StereoAudio {
+        precondition(
+            (1...Self.maxRecentOutputFrames).contains(frames),
+            "frames \(frames) out of range 1...\(Self.maxRecentOutputFrames)"
+        )
+        return shared.audio(atHostTime: HostClock.now(), frames: frames)
+    }
+
     /// Events for app logic, in order, each delivered when it becomes
     /// audible. Each access returns a new stream; every stream receives
     /// every event from the time it was created. Streams buffer without

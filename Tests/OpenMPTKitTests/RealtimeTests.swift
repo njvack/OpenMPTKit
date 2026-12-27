@@ -293,3 +293,33 @@ private final class Received: Sendable {
     h.run(seconds: 0.5)
     #expect(h.left.contains { abs($0) > 1e-3 })
 }
+
+@Test func recentOutputIsWhatIsAudibleNow() throws {
+    let h = try Harness(bufferFrames: 512)
+    let latency = 0.25
+    h.shared.setLatency(reported: latency)
+    var rendered: [Float] = []
+    for _ in 0..<200 {
+        h.callback()
+        rendered += h.left
+    }
+    // `hostTime` is when the next callback's first frame reaches the output.
+    let heard = rendered.count - Int(latency * Double(sampleRate))
+    let audio = h.shared.audio(atHostTime: h.hostTime, frames: PlayerShared.maxOutputWindow)
+    // Host stamps are rounded, so allow a frame either way.
+    let matches = (-1...1).contains { shift in
+        audio.left == Array(rendered[(heard + shift - PlayerShared.maxOutputWindow)..<(heard + shift)])
+    }
+    #expect(matches)
+    #expect(audio.left.contains { $0 != 0 })
+}
+
+@Test func changingLatencyKeepsRecentOutput() throws {
+    let h = try Harness(bufferFrames: 512)
+    h.run(seconds: 0.5)
+    let before = h.shared.audio(atHostTime: h.hostTime, frames: 1024)
+    #expect(before.left.contains { $0 != 0 })
+    h.shared.setLatency(reported: 0.1)
+    let later = h.hostTime + ms(100)
+    #expect(h.shared.audio(atHostTime: later, frames: 1024) == before)
+}
