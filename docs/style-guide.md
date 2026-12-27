@@ -52,9 +52,9 @@ The API should feel like a Swift library that happens to use libopenmpt, not a w
 
 ## Meanings, not words
 
-- Decode format-specific data into semantic Swift types. A pattern effect is an enum case such as `.portamentoUp(speed:)` or `.volumeSlide(up:down:)`, decoded for the module's format, which hides that the same letter means different things in MOD/XM and S3M/IT.
+- Decode format-specific data into semantic Swift types. A pattern effect is an enum case such as `.portamentoUp(speed:)` or `.volumeSlide(.down(4))`, decoded for the module's format, which hides that the same letter means different things in MOD/XM and S3M/IT.
 - Keep raw tracker notation (`E1x`, `Axy`) available as a separate, untranslated `String`.
-- Human-readable names the library ships are `LocalizedStringResource` values built with `bundle: .module` from a String Catalog in the package (`defaultLocalization: "en"`). The app can use them or override them in its own catalog.
+- The library ships no human-readable names for effects; they belong to the app.
 - Never build user-facing sentences by concatenating strings in the library.
 
 ## Bridging to C and C++

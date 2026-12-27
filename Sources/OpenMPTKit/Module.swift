@@ -24,21 +24,44 @@ public enum OpenMPTError: Error, LocalizedError {
 public final class Module {
     let handle: OpaquePointer
 
-    public convenience init(url: URL) throws {
-        try self.init(data: try Data(contentsOf: url))
+    /// Parts of a file to leave out when loading, to read metadata from many
+    /// files quickly.
+    public struct SkippedContent: OptionSet, Sendable, Hashable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+
+        /// Sample waveforms: most of the size of most files. The module plays
+        /// silence, but names, patterns and duration are right.
+        public static let samples = SkippedContent(rawValue: 1 << 0)
+        /// Pattern data. The duration and subsongs are then wrong.
+        public static let patterns = SkippedContent(rawValue: 1 << 1)
+        /// Built-in effect plugins (IT and MPTM).
+        public static let plugins = SkippedContent(rawValue: 1 << 2)
     }
 
-    public init(data: Data) throws {
+    public convenience init(url: URL, skipping skipped: SkippedContent = []) throws {
+        try self.init(data: try Data(contentsOf: url), skipping: skipped)
+    }
+
+    public init(data: Data, skipping skipped: SkippedContent = []) throws {
         var errorCode: Int32 = OPENMPT_ERROR_OK
         var errorMessage: UnsafePointer<CChar>? = nil
+
+        let settings: [(SkippedContent, StaticString)] = [
+            (.samples, "load.skip_samples"), (.patterns, "load.skip_patterns"), (.plugins, "load.skip_plugins"),
+        ]
+        // Ends with an empty entry, as libopenmpt expects.
+        let controls = settings.filter { skipped.contains($0.0) }.map { _, key in
+            openmpt_module_initial_ctl(ctl: Self.cString(key), value: Self.cString("1"))
+        } + [openmpt_module_initial_ctl(ctl: nil, value: nil)]
 
         let ptr = data.withUnsafeBytes { buf -> OpaquePointer? in
             openmpt_module_create_from_memory2(
                 buf.baseAddress, buf.count,
-                nil, nil,           // log: silent
+                openmpt_log_func_silent, nil,  // the default prints to stderr
                 nil, nil,           // error func: default
                 &errorCode, &errorMessage,
-                nil                 // no initial ctls
+                controls
             )
         }
 
@@ -82,6 +105,39 @@ public final class Module {
         openmpt_is_extension_supported(fileExtension) != 0
     }
 
+    /// Whether a file looks like a module libopenmpt can load, going by its
+    /// first few kilobytes. Much faster than loading it, and doesn't depend
+    /// on the file extension.
+    ///
+    /// `true` is likely rather than certain: a damaged file can still fail
+    /// to load. Throws if the file can't be read.
+    public static func canLoad(url: URL) throws -> Bool {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let size = try file.seekToEnd()
+        try file.seek(toOffset: 0)
+        let header = try file.read(upToCount: openmpt_probe_file_header_get_recommended_size()) ?? Data()
+        return canLoad(header: header, fileSize: Int(clamping: size))
+    }
+
+    /// Whether data in memory looks like a module libopenmpt can load. See
+    /// ``canLoad(url:)``.
+    public static func canLoad(data: Data) -> Bool {
+        canLoad(header: data.prefix(openmpt_probe_file_header_get_recommended_size()), fileSize: data.count)
+    }
+
+    private static func canLoad(header: Data, fileSize: Int) -> Bool {
+        let result = header.withUnsafeBytes { buffer in
+            openmpt_probe_file_header(
+                UInt64(OPENMPT_PROBE_FILE_HEADER_FLAGS_MODULES | OPENMPT_PROBE_FILE_HEADER_FLAGS_CONTAINERS),
+                buffer.baseAddress, buffer.count, UInt64(fileSize),
+                openmpt_log_func_silent, nil,
+                openmpt_error_func_ignore, nil, nil, nil
+            )
+        }
+        return result == OPENMPT_PROBE_FILE_HEADER_RESULT_SUCCESS
+    }
+
     // MARK: - Metadata
 
     private func metadata(_ key: String) -> String {
@@ -96,7 +152,24 @@ public final class Module {
     public var typeLong: String { metadata("type_long") }
     public var tracker: String { metadata("tracker") }
     public var date: String { metadata("date") }
+    /// The song message. If there isn't one, libopenmpt puts the instrument
+    /// or sample names here, because many composers write their text there.
+    /// See `rawMessage`.
     public var message: String { metadata("message") }
+    /// The song message, or empty if the file has none.
+    public var rawMessage: String { metadata("message_raw") }
+    /// Problems libopenmpt found while loading, in English, each starting
+    /// with its severity ("warning: Plugin not found: Echo").
+    public var warnings: [String] {
+        metadata("warnings").split(separator: "\n").map(String.init)
+    }
+    /// The format the file was converted from, like `type`, if `type` is one
+    /// that holds converted modules (such as MO3 or GDM). Otherwise empty.
+    public var originalType: String { metadata("originaltype") }
+    public var originalTypeLong: String { metadata("originaltype_long") }
+    /// The wrapper around the module, such as "umx", or empty.
+    public var container: String { metadata("container") }
+    public var containerLong: String { metadata("container_long") }
 
     // MARK: - Counts
 
@@ -110,27 +183,61 @@ public final class Module {
     // MARK: - Named lists
 
     public var sampleNames: [String] {
-        (0..<numSamples).map { i in
-            guard let raw = openmpt_module_get_sample_name(handle, Int32(i)) else { return "" }
-            defer { openmpt_free_string(raw) }
-            return String(cString: raw)
-        }
+        names(count: numSamples, openmpt_module_get_sample_name)
     }
 
     public var instrumentNames: [String] {
-        (0..<numInstruments).map { i in
-            guard let raw = openmpt_module_get_instrument_name(handle, Int32(i)) else { return "" }
+        names(count: numInstruments, openmpt_module_get_instrument_name)
+    }
+
+    public var subsongNames: [String] {
+        names(count: numSubsongs, openmpt_module_get_subsong_name)
+    }
+
+    /// Names of the pattern channels. Mostly empty: only some formats have
+    /// them.
+    public var channelNames: [String] {
+        names(count: numChannels, openmpt_module_get_channel_name)
+    }
+
+    /// The name of the pattern at each order, and "+++ skip" or "--- stop"
+    /// for markers. Mostly empty: only some formats have pattern names.
+    public var orderNames: [String] {
+        names(count: numOrders, openmpt_module_get_order_name)
+    }
+
+    private func names(
+        count: Int, _ name: (OpaquePointer?, Int32) -> UnsafePointer<CChar>?
+    ) -> [String] {
+        (0..<count).map { i in
+            guard let raw = name(handle, Int32(i)) else { return "" }
             defer { openmpt_free_string(raw) }
             return String(cString: raw)
         }
     }
 
-    public var subsongNames: [String] {
-        (0..<numSubsongs).map { i in
-            guard let raw = openmpt_module_get_subsong_name(handle, Int32(i)) else { return "" }
-            defer { openmpt_free_string(raw) }
-            return String(cString: raw)
+    // MARK: - Orders and patterns
+
+    /// What the order list says to do at one position.
+    public enum OrderEntry: Sendable, Hashable {
+        /// Play this pattern.
+        case pattern(Int)
+        /// Go on to the next order (shown as `+++` in trackers).
+        case skip
+        /// End of the song (shown as `---`): playback goes to the loop point.
+        case stop
+    }
+
+    /// The entry at `order`, which must be in `0..<numOrders`.
+    public func orderEntry(_ order: Int) -> OrderEntry {
+        precondition((0..<numOrders).contains(order), "order \(order) out of range 0..<\(numOrders)")
+        if openmpt_module_is_order_skip_entry(handle, Int32(order)) != 0 {
+            return .skip
         }
+        if openmpt_module_is_order_stop_entry(handle, Int32(order)) != 0 {
+            return .stop
+        }
+        return .pattern(patternForOrder(order))
     }
 
     public func patternForOrder(_ order: Int) -> Int {
@@ -406,29 +513,83 @@ public final class Module {
         case tempoFactor(Double)
         /// Pitch multiplier, e.g. 1.0 = normal (`play.pitch_factor`).
         case pitchFactor(Double)
+        /// Which Amiga sound `emulateAmiga` imitates
+        /// (`render.resampler.emulate_amiga_type`).
+        case amigaModel(AmigaModel)
+        /// Volume of AdLib (OPL) instruments relative to samples, 1.0 =
+        /// normal (`render.opl.volume_factor`).
+        case oplVolumeFactor(Double)
+        /// Whether seeking works out which samples would be sounding at the
+        /// new position. On by default; off makes seeking faster, but notes
+        /// that started earlier stay silent (`seek.sync_samples`).
+        case syncsSamplesOnSeek(Bool)
     }
 
-    public func setControl(_ control: Control) {
+    /// The Amiga models differ in their output filter.
+    public enum AmigaModel: Sendable, Hashable, CaseIterable {
+        /// Let libopenmpt choose (the default).
+        case automatic
+        /// Duller, because of its fixed low-pass filter.
+        case a500
+        case a1200
+        /// No output filter.
+        case unfiltered
+
+        fileprivate var key: StaticString {
+            switch self {
+            case .automatic: "auto"
+            case .a500: "a500"
+            case .a1200: "a1200"
+            case .unfiltered: "unfiltered"
+            }
+        }
+    }
+
+    /// Returns whether libopenmpt accepted the value.
+    @discardableResult
+    public func setControl(_ control: Control) -> Bool {
         switch control {
         case .emulateAmiga(let on):
-            Self.withKey("render.resampler.emulate_amiga") {
-                _ = openmpt_module_ctl_set_boolean(handle, $0, on ? 1 : 0)
-            }
-        case .tempoFactor(let f):
-            Self.withKey("play.tempo_factor") {
-                _ = openmpt_module_ctl_set_floatingpoint(handle, $0, f)
-            }
-        case .pitchFactor(let f):
-            Self.withKey("play.pitch_factor") {
-                _ = openmpt_module_ctl_set_floatingpoint(handle, $0, f)
-            }
+            setBoolean("render.resampler.emulate_amiga", on)
+        case .tempoFactor(let factor):
+            setNumber("play.tempo_factor", factor)
+        case .pitchFactor(let factor):
+            setNumber("play.pitch_factor", factor)
+        case .amigaModel(let model):
+            openmpt_module_ctl_set_text(
+                handle, Self.cString("render.resampler.emulate_amiga_type"), Self.cString(model.key)) != 0
+        case .oplVolumeFactor(let factor):
+            setNumber("render.opl.volume_factor", factor)
+        case .syncsSamplesOnSeek(let on):
+            setBoolean("seek.sync_samples", on)
         }
     }
 
-    private static func withKey(_ key: StaticString, _ body: (UnsafePointer<CChar>) -> Void) {
-        key.withUTF8Buffer { buf in
-            buf.baseAddress!.withMemoryRebound(to: CChar.self, capacity: buf.count + 1) { body($0) }
-        }
+    private func setBoolean(_ key: StaticString, _ value: Bool) -> Bool {
+        openmpt_module_ctl_set_boolean(handle, Self.cString(key), value ? 1 : 0) != 0
+    }
+
+    private func setNumber(_ key: StaticString, _ value: Double) -> Bool {
+        openmpt_module_ctl_set_floatingpoint(handle, Self.cString(key), value) != 0
+    }
+
+    /// A static string as a C string, without allocating. Static strings are
+    /// null-terminated and never freed.
+    private static func cString(_ string: StaticString) -> UnsafePointer<CChar> {
+        UnsafeRawPointer(string.utf8Start).assumingMemoryBound(to: CChar.self)
+    }
+
+    /// Silence a pattern channel and its background voices, or let them sound
+    /// again. The channel keeps playing unheard, effects included, so the
+    /// song itself doesn't change: tempo changes and jumps on a muted channel
+    /// still happen. Channels that the file mutes stay silent either way.
+    ///
+    /// Survives seeking. Doesn't allocate.
+    ///
+    /// - Precondition: `channel` is in `0..<numChannels`.
+    public func setMuted(_ isMuted: Bool, channel: Int) {
+        precondition((0..<numChannels).contains(channel), "channel \(channel) out of range 0..<\(numChannels)")
+        _ = openmpt_module_set_channel_mute(handle, Int32(channel), isMuted ? 1 : 0)
     }
 
     /// Render `frameCount` stereo frames of float audio into the supplied

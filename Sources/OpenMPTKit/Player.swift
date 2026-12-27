@@ -160,6 +160,24 @@ public final class Player: Sendable {
     public func setLooping(_ looping: Looping) { shared.send(.looping(looping)) }
     public func setRenderParameter(_ parameter: Module.RenderParameter) { shared.send(.renderParameter(parameter)) }
     public func setControl(_ control: Module.Control) { shared.send(.control(control)) }
+    /// Silence these pattern channels, 0-based, and let all others sound. To
+    /// solo a channel, mute every other one.
+    ///
+    /// Muted channels keep playing unheard, so the song itself doesn't
+    /// change and they come back in the right place. Their VU levels are 0
+    /// and their voices have `VoiceState.Flags.muted`. Channels that the file
+    /// mutes stay silent either way.
+    ///
+    /// - Precondition: every channel is in `0..<info.numChannels`.
+    public func setMutedChannels(_ channels: Set<Int>) {
+        for channel in channels {
+            precondition(
+                (0..<info.numChannels).contains(channel),
+                "channel \(channel) out of range 0..<\(info.numChannels)"
+            )
+        }
+        shared.send(.mutedChannels(ChannelMask(channels)))
+    }
     public func pause() { shared.send(.paused(true)) }
     /// Resume after `pause()`, or start again after `stop()`.
     public func resume() { shared.send(.paused(false)) }
@@ -172,6 +190,26 @@ public final class Player: Sendable {
     /// voice positions extrapolated within the current tick. Cheap enough to
     /// call every display frame; don't call it when nothing is on screen.
     public var state: PlaybackState { shared.state(atHostTime: HostClock.now()) }
+
+    /// The most frames `recentOutput(frames:)` can return.
+    public static let maxRecentOutputFrames = PlayerShared.maxOutputWindow
+
+    /// The last `frames` frames of audio you have heard, oldest first, for an
+    /// oscilloscope or a spectrum. Latency-compensated like `state`, so it
+    /// lines up with the pattern view. Silent while nothing is playing.
+    ///
+    /// This is the player's own output at `sampleRate`, before any volume or
+    /// effects in the audio engine. Safe from any thread, and cheap enough to
+    /// call every display frame.
+    ///
+    /// - Precondition: `frames` is in `1...maxRecentOutputFrames`.
+    public func recentOutput(frames: Int) -> StereoAudio {
+        precondition(
+            (1...Self.maxRecentOutputFrames).contains(frames),
+            "frames \(frames) out of range 1...\(Self.maxRecentOutputFrames)"
+        )
+        return shared.audio(atHostTime: HostClock.now(), frames: frames)
+    }
 
     /// Events for app logic, in order, each delivered when it becomes
     /// audible. Each access returns a new stream; every stream receives

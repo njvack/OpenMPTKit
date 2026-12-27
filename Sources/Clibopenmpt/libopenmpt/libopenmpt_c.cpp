@@ -18,6 +18,9 @@
 #include "libopenmpt_ext.h"
 #include "libopenmpt_voice_state.h"
 #include "libopenmpt_song_timeline.h"
+#include "libopenmpt_sample_data.h"
+#include "libopenmpt_channel_mute.h"
+#include "libopenmpt_format_traits.h"
 
 #include "libopenmpt_impl.hpp"
 #include "libopenmpt_ext_impl.hpp"
@@ -1136,6 +1139,49 @@ void openmpt_timeline_free( openmpt_timeline * timeline ) {
 	std::free( timeline->rows );
 	timeline->rows = nullptr;
 	timeline->count = 0;
+}
+int openmpt_module_get_sample_info( openmpt_module * mod, int32_t sample, openmpt_sample_info * info ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		if ( !info ) {
+			return 0;
+		}
+		return mod->impl->get_sample_info( sample, *info ) ? 1 : 0;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int32_t openmpt_module_read_sample_data( openmpt_module * mod, int32_t sample, int32_t channel, float * frames, int32_t capacity ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->read_sample_data( sample, channel, frames, capacity );
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int mute ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		return mod->impl->set_channel_mute( channel, mute != 0 ) ? 1 : 0;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+int openmpt_module_get_format_traits( openmpt_module * mod, openmpt_format_traits * traits ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		if ( !traits ) {
+			return 0;
+		}
+		mod->impl->get_format_traits( *traits );
+		return 1;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
 }
 int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
 	try {

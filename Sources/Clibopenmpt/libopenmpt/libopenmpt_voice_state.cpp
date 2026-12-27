@@ -70,7 +70,7 @@ static void fill_voice_state( const OpenMPT::CSoundFile & sndFile, OpenMPT::CHAN
 	if ( chn.dwFlags[ CHN_PINGPONGFLAG ] ) flags |= OPENMPT_VOICE_BACKWARDS;
 	if ( chn.dwFlags[ CHN_16BIT ] ) flags |= OPENMPT_VOICE_16BIT;
 	if ( chn.dwFlags[ CHN_STEREO ] ) flags |= OPENMPT_VOICE_STEREO;
-	if ( chn.dwFlags[ CHN_MUTE ] ) flags |= OPENMPT_VOICE_MUTED;
+	if ( chn.dwFlags[ CHN_MUTE | CHN_SYNCMUTE ] ) flags |= OPENMPT_VOICE_MUTED;
 	if ( opl ) flags |= OPENMPT_VOICE_OPL;
 	if ( chn.dwFlags[ CHN_KEYOFF ] ) flags |= OPENMPT_VOICE_KEY_OFF;
 	if ( chn.dwFlags[ CHN_NOTEFADE ] ) flags |= OPENMPT_VOICE_NOTE_FADE;

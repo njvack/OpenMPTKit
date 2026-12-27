@@ -112,8 +112,26 @@ enum Command: Sendable {
     case looping(Looping)
     case renderParameter(Module.RenderParameter)
     case control(Module.Control)
+    case mutedChannels(ChannelMask)
     case paused(Bool)
     case stop
+}
+
+/// A set of pattern channels that fits in a command without allocating.
+struct ChannelMask: Sendable, Hashable {
+    /// libopenmpt's limit on mixer channels; pattern channels are fewer.
+    static let capacity = 256
+    private var words: SIMD4<UInt64> = .zero
+
+    init(_ channels: some Sequence<Int> = []) {
+        for channel in channels {
+            words[channel / 64] |= 1 << UInt64(channel % 64)
+        }
+    }
+
+    func contains(_ channel: Int) -> Bool {
+        words[channel / 64] & (1 << UInt64(channel % 64)) != 0
+    }
 }
 
 typealias CommandQueue = FixedQueue<Command>
@@ -344,6 +362,7 @@ final class PlayerShared: Sendable {
     let commands: Mutex<CommandQueue>
     let events: Mutex<EventQueue>
     let snapshots: Mutex<SnapshotRing>
+    let output: Mutex<OutputHistory>
     /// Total latency used for lookups (reported + adjustment), in host ticks.
     let latencyTicks = Atomic<UInt64>(0)
     let channels: Int
@@ -385,6 +404,16 @@ final class PlayerShared: Sendable {
         2 * maxTicks(seconds: Double(maxCallbackFrames) / Double(sampleRate)) + 4
     }
 
+    /// Longest stretch of recent output a reader can ask for.
+    static let maxOutputWindow = 8192
+
+    /// Frames of output to keep for lookups `latency` seconds back: the
+    /// longest window, the latency, and one maximal callback, which is
+    /// published before it is heard.
+    static func outputCapacity(latency: Double, sampleRate: Int) -> Int {
+        maxOutputWindow + Int((max(0, latency) * Double(sampleRate)).rounded(.up)) + maxCallbackFrames
+    }
+
     /// `initialCapacity` overrides the latency-derived ring size (tests).
     init(channels: Int, voicesPerSlot: Int, sampleRate: Int, initialCapacity: Int? = nil) {
         self.channels = channels
@@ -394,6 +423,7 @@ final class PlayerShared: Sendable {
         events = Mutex(EventQueue(capacity: Self.eventCapacity))
         let capacity = initialCapacity ?? Self.historyCapacity(latency: 0, sampleRate: sampleRate)
         snapshots = Mutex(SnapshotRing(capacity: capacity, channels: channels, voicesPerSlot: voicesPerSlot))
+        output = Mutex(OutputHistory(capacity: Self.outputCapacity(latency: 0, sampleRate: sampleRate), sampleRate: sampleRate))
     }
 
     func send(_ command: Command) {
@@ -406,7 +436,7 @@ final class PlayerShared: Sendable {
 
     /// Set the latency the output reports and/or a user adjustment (which
     /// may be negative). Updates lookups and event timing, and resizes the
-    /// shared ring to fit. Never called from the render thread.
+    /// shared ring and the output history to fit. Never called from the render thread.
     func setLatency(reported: Double? = nil, adjustment: Double? = nil) {
         let total = latency.withLock { l -> Double in
             if let reported { l.reported = max(0, reported) }
@@ -415,6 +445,7 @@ final class PlayerShared: Sendable {
         }
         latencyTicks.store(HostClock.ticks(seconds: total), ordering: .relaxed)
 
+        resizeOutput(latency: total)
         let wanted = Self.historyCapacity(latency: total, sampleRate: sampleRate)
         guard wanted != historyCapacity else { return }
         // Allocate outside the lock; the render thread only try-locks, so
@@ -425,6 +456,29 @@ final class PlayerShared: Sendable {
             ring.copyAll(into: &replacement)
             ring = replacement
         }
+    }
+
+    private func resizeOutput(latency: Double) {
+        let wanted = Self.outputCapacity(latency: latency, sampleRate: sampleRate)
+        guard wanted != output.withLock({ $0.capacity }) else {
+            return
+        }
+        // As in `setLatency`, allocate outside the lock.
+        var fresh: OutputHistory? = OutputHistory(capacity: wanted, sampleRate: sampleRate)
+        output.withLock { history in
+            var replacement = fresh.take()!
+            history.copyAll(into: &replacement)
+            history = replacement
+        }
+    }
+
+    // MARK: Output
+
+    /// The last `frames` frames heard at `hostTime`.
+    func audio(atHostTime hostTime: UInt64, frames: Int) -> StereoAudio {
+        let lat = latencyTicks.load(ordering: .relaxed)
+        let target = hostTime > lat ? hostTime - lat : 0
+        return output.withLock { $0.audio(endingAt: target, frames: frames) }
     }
 
     // MARK: State
@@ -502,6 +556,7 @@ final class RealtimeCore {
     let renderer: Renderer
     let shared: PlayerShared
     private var staging: SnapshotRing
+    private var stagedOutput: OutputHistory
     private var stagedEvents = EventQueue(capacity: PlayerShared.stagingEventCapacity)
     private let pending: UnsafeMutablePointer<Command>
     private var paused = false
@@ -512,6 +567,7 @@ final class RealtimeCore {
     private var lastRow: Int32 = -1
     private var lastSubsong: Int32 = .min
     private var looper: Looper
+    private var mutedChannels = ChannelMask()
     /// Events dropped because both event queues were full (should stay 0).
     private(set) var droppedEvents = 0
 
@@ -523,6 +579,8 @@ final class RealtimeCore {
             channels: renderer.numChannels,
             voicesPerSlot: shared.voicesPerSlot
         )
+        // Two maximal callbacks, so one missed try-lock loses nothing.
+        stagedOutput = OutputHistory(capacity: 2 * PlayerShared.maxCallbackFrames, sampleRate: renderer.sampleRate)
         pending = .allocate(capacity: PlayerShared.commandCapacity)
         lastSubsong = Int32(renderer.module.selectedSubsong)
         looper = Looper(section: loop, sampleRate: renderer.sampleRate)
@@ -583,6 +641,7 @@ final class RealtimeCore {
             }
             done += n
         }
+        stagedOutput.append(left: left, right: right, frames: frames, stamp: stamp(0))
         publish()
     }
 
@@ -640,6 +699,11 @@ final class RealtimeCore {
                 renderer.setRenderParameter(p)
             case .control(let c):
                 renderer.setControl(c)
+            case .mutedChannels(let muted):
+                for channel in 0..<renderer.numChannels where muted.contains(channel) != mutedChannels.contains(channel) {
+                    renderer.setMuted(muted.contains(channel), channel: channel)
+                }
+                mutedChannels = muted
             case .paused(let p):
                 if p && !paused {
                     paused = true
@@ -719,6 +783,7 @@ final class RealtimeCore {
 
     private func publish() {
         _ = shared.snapshots.withLockIfAvailable { staging.drain(into: &$0) }
+        _ = shared.output.withLockIfAvailable { stagedOutput.drain(into: &$0) }
         if !stagedEvents.isEmpty {
             _ = shared.events.withLockIfAvailable { stagedEvents.move(into: &$0) }
         }

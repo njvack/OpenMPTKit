@@ -6,7 +6,8 @@ FC and ~30 other formats with the same correctness OpenMPT itself ships.
 
 It is the playback engine for [Sequence93](https://github.com/njvack/Sequence93),
 and adds what libopenmpt's C API leaves out for visualization: per-voice mixer
-state and tick timing, via a small local patch.
+state, tick timing, the played row order and sample waveforms, via small local
+patches.
 
 Docs:
 
@@ -57,6 +58,10 @@ directory and a handful of unrelated tool files are excluded via
 - `patches/02-voice-state.patch` — adds `libopenmpt_voice_state.h`: `openmpt_module_get_voice_states()` copies each mixer voice (`CSoundFile::m_PlayState.Chn[]`) into a flat struct, plus `openmpt_module_get_pitch_mode()`, `openmpt_module_get_max_voices()` and `openmpt_module_get_tick_state()` (frames left in the current tick, frames per tick, tick, ticks per row, fade-out flag). The implementation is a new file, `libopenmpt_voice_state.cpp`; existing upstream files only gain declarations (`libopenmpt_impl.hpp`), four C wrappers (`libopenmpt_c.cpp`) and one read-only accessor in `soundlib/PlayState.h` (`RemainingTickSamples()`), so it should survive upstream updates with at most a rebase of those hunks.
 
 - `patches/03-song-timeline.patch` — adds `libopenmpt_song_timeline.h`: `openmpt_module_get_timeline()` returns every played row of a sub-song in order with start times, plus the loop point and duration, from one pass of the sequencer libopenmpt already uses for song length (`CSoundFile::GetLength`). Upstream files gain a row callback in `GetLengthTarget` (`soundlib/Sndfile.h`), one call to it in `soundlib/Snd_fx.cpp`, a declaration and two C wrappers; the implementation is the new `libopenmpt_song_timeline.cpp`.
+
+- `patches/04-sample-data.patch` — adds `libopenmpt_sample_data.h`: a sample's length, loop points and rate, and its waveform as floats.
+- `patches/05-channel-mute.patch` — adds `libopenmpt_channel_mute.h`: `openmpt_module_set_channel_mute()` silences a channel in the mixer without skipping its effects. Changes one upstream line, in `CSoundFile::PatternLoop`.
+- `patches/06-format-traits.patch` — adds `libopenmpt_format_traits.h`: the internal module type, which decides how effect parameters are read.
 
 ## Building
 
@@ -126,6 +131,10 @@ for await event in player.events {
 }
 ```
 
+`player.setMutedChannels([0, 3])` silences channels while the song plays on underneath; to solo one, mute the rest.
+
+`player.recentOutput(frames: 1024)` returns the last audio heard as left and right floats, for an oscilloscope or a spectrum. It uses the same timing as `state`, so the two line up.
+
 ### Voice state
 
 Each `PlaybackState` carries `voices: [VoiceState]`: one per pattern
@@ -162,7 +171,20 @@ if let timeline = info.timeline() {
 
 `positionSeconds` counts from the start of the song and keeps going up when it loops; `player.seek(toSeconds:)` takes the same times, including ones in a repeat or the fade. `timeline.secondsInFirstPass(at:)` folds a time back into one trip through the song.
 
-`Module.supportedExtensions` lists the extensions libopenmpt can load (lower-case, no dot), for file-picker filters; `Module.isExtensionSupported(_:)` checks one, ignoring case.
+Pattern cells come decoded, so an app can show what an effect does without knowing each format's codes:
+
+```swift
+let cell = info.cell(pattern: 0, row: 4, channel: 2)
+if case .volumeSlide(.down(let amount)) = cell.effect { … }  // A04 in a MOD, D04 in an S3M
+```
+
+The tracker's own notation is still there as text, from `cellFormatted` and `rowFormatted`. The package has no display names for effects; those belong to the app.
+
+`info.sampleData(3)` copies out a sample's waveform and loop points. Frame numbers match `VoiceState.position`, so a playhead can be drawn straight onto it.
+
+`info.rawMessage` is the song message, or empty; `info.message` falls back to the sample names. `info.orderEntries` tells patterns from skip and stop markers.
+
+`Module.canLoad(url:)` checks a file by its content without loading it, and `Module(url:skipping: .samples)` loads quickly when only metadata is needed. `Module.supportedExtensions` lists the extensions libopenmpt can load (lower-case, no dot), for file-picker filters; `Module.isExtensionSupported(_:)` checks one, ignoring case.
 
 ### Low level
 
@@ -172,7 +194,10 @@ hand-off the compiler rejects any other use of that module. Call
 
 `Module` exposes metadata, pattern data, seeking (`seek(toSeconds:)`,
 `seek(order:row:)`), subsongs, render parameters (`setRenderParameter`) and
-controls (`setControl`: Amiga resampler emulation, tempo and pitch factor).
+controls (`setControl`: Amiga resampler emulation and model, tempo and pitch
+factor, OPL volume).
+
+`LibOpenMPT` has the version, credits and license text for an app's about box.
 
 ## CLIs
 
@@ -197,8 +222,8 @@ interrupt.
 
 ## Caveats
 
-- Voice and tick state come from `patches/02-voice-state.patch`, and the song
-  timeline from `patches/03-song-timeline.patch`, not upstream libopenmpt. Sample *data* (waveforms) is not exposed yet.
+- Voice and tick state, the song timeline, sample waveforms, channel muting and
+  effect decoding depend on `patches/`, not upstream libopenmpt.
 - Per-tracker quirk selection is auto-detected from the file and cannot be
   overridden — which is almost always what you want.
 - macOS 27+ / iOS 27+, Swift 6.4+ toolchain, Swift 6 language mode.

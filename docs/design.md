@@ -69,6 +69,7 @@ The C API (`libopenmpt.h`) is deliberately narrow: an opaque `openmpt_module*` a
 
 - No tracker-quirk override. libopenmpt detects the source tracker and applies its quirks. That's almost always the right behaviour.
 - No per-channel synthesis state beyond VU meters: no period, sample position, volume after envelopes, envelope positions. This is the one real gap for visualization, and the reason for our patch.
+- No sample data, only names. `patches/04-sample-data.patch` adds it.
 - No live note input, no per-effect customization, no DSP insertion points, no saving.
 
 ## The voice-state patch
@@ -106,3 +107,26 @@ A song (or subsong) has exactly one loop. Position jumps are unconditional, so p
 `Looping` says how often to go around and whether to fade. libopenmpt does the repeating through its repeat count, and `Looper` watches that count on the render thread to know when the last repeat is over. The fade is ours: a gain ramp over the next trip around, so the music carries on underneath it. libopenmpt's own `play.at_end` fade starts after the song has stopped.
 
 Every song has a loop point, because trackers start over at the end of the order list. `SongTimeline.isWrittenToLoop` separates songs that jump back on purpose, or restart after an intro, from ones that just run out, so an app can play the second kind once. It's a guess at the composer's intent: a song with no jump may still have been meant to go around.
+
+## Muting channels
+
+`libopenmpt_ext.h` can mute a channel, but it uses the same flag as a mute saved in the file. Scream Tracker 3 skips every effect on such a channel, and libopenmpt follows it. In an S3M, muting the channel that holds the tempo changes or pattern breaks would change the song, and playback would no longer match its `SongTimeline`.
+
+`patches/05-channel-mute.patch` sets only `CHN_SYNCMUTE`, which leaves the channel out of the mix and nothing else. Channels muted in the file stay muted, for the same reason: unmuting one would bring effects into play that the composer never heard.
+
+`Player.setMutedChannels(_:)` takes the whole set rather than one channel at a time. Soloing one of 64 channels is then one command, not 63.
+
+## Recent output
+
+A scope needs the audio that is audible now, not what was rendered last. `Player.recentOutput(frames:)` gets it from `OutputHistory`, a ring buffer that remembers when its newest frame reaches the output. The render thread appends to a private one after each callback and moves it into the shared one with a try-lock, as it does with snapshots. A tap on the app's `AVAudioEngine` would need no code here, but it delivers large chunks that aren't aligned with `Player.state`.
+
+If the host clock jumps by more than 0.1 s between callbacks, the engine was stopped in between. The older audio is dropped, so a scope starts from silence rather than from the end of what played before.
+
+## Effects
+
+libopenmpt translates every format's effects to one set of commands on load, but leaves their parameters alone. `F1` as a volume slide means "up 15" in a MOD and "down 1, once" in an S3M. `EffectDecoder` resolves that into `Effect` cases, following what `soundlib/Snd_fx.cpp` does with each parameter. It's a pure function of the format, the command and the parameter.
+
+- The format is the internal `MODTYPE` that playback tests for, from `patches/06-format-traits.patch`. The `type` metadata isn't enough: converted files (MO3, GDM) report their own name there.
+- A parameter of 0 often means "repeat the last one". The decoder keeps the 0, or says `.repeatLast` where the direction would be unknown, because the value depends on what played before.
+- Effects that only rare formats have, and parameters a format ignores, decode to `.other`. The raw bytes are still available.
+- There are no display names. They depend on how much room the app has and on its tone, so they live in the app.

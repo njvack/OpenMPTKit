@@ -1,0 +1,168 @@
+Mute channels without changing the song (OpenMPTKit extension).
+
+Adds openmpt_module_set_channel_mute(), in the new header
+libopenmpt/libopenmpt_channel_mute.h.
+
+libopenmpt_ext.h has set_channel_mute_status(), but it sets the same flag as
+a mute stored in the file. Scream Tracker 3 skips the effects on such
+channels, and libopenmpt follows it, so muting an S3M channel that way also
+drops its tempo changes, jumps and pattern breaks: the song plays
+differently, and no longer matches its timeline. This one sets only
+CHN_SYNCMUTE, which silences the channel in the mixer.
+
+One upstream line changes: CSoundFile::PatternLoop in soundlib/Snd_fx.cpp
+checked both flags on the playing channel, so it now checks the file's flag
+in ChnSettings. For channels muted by the file the result is the same.
+Otherwise upstream files gain only a declaration in libopenmpt_impl.hpp, and
+a C wrapper plus an include in libopenmpt_c.cpp. The implementation lives in
+the new file libopenmpt/libopenmpt_channel_mute.cpp.
+
+diff --git a/libopenmpt/libopenmpt_c.cpp b/libopenmpt/libopenmpt_c.cpp
+index 9df6aba..c4dd0e4 100644
+--- a/libopenmpt/libopenmpt_c.cpp
++++ b/libopenmpt/libopenmpt_c.cpp
+@@ -19,6 +19,7 @@
+ #include "libopenmpt_voice_state.h"
+ #include "libopenmpt_song_timeline.h"
+ #include "libopenmpt_sample_data.h"
++#include "libopenmpt_channel_mute.h"
+ 
+ #include "libopenmpt_impl.hpp"
+ #include "libopenmpt_ext_impl.hpp"
+@@ -1159,6 +1160,15 @@ int32_t openmpt_module_read_sample_data( openmpt_module * mod, int32_t sample, i
+ 	}
+ 	return 0;
+ }
++int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int mute ) {
++	try {
++		openmpt::interface::check_soundfile( mod );
++		return mod->impl->set_channel_mute( channel, mute != 0 ) ? 1 : 0;
++	} catch ( ... ) {
++		openmpt::report_exception( __func__, mod );
++	}
++	return 0;
++}
+ int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
+ 	try {
+ 		openmpt::interface::check_soundfile( mod );
+diff --git a/libopenmpt/libopenmpt_channel_mute.cpp b/libopenmpt/libopenmpt_channel_mute.cpp
+new file mode 100644
+index 0000000..ff84e3c
+--- /dev/null
++++ b/libopenmpt/libopenmpt_channel_mute.cpp
+@@ -0,0 +1,48 @@
++/*
++ * libopenmpt_channel_mute.cpp
++ * ---------------------------
++ * Purpose: OpenMPTKit extension: module_impl::set_channel_mute.
++ *          The C entry points live in libopenmpt_c.cpp.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit.
++ * License: BSD (see LICENSE)
++ */
++
++#include "common/stdafx.h"
++
++#include "libopenmpt_internal.h"
++#include "libopenmpt.hpp"
++#include "libopenmpt_channel_mute.h"
++
++#include "libopenmpt_impl.hpp"
++
++#include "soundlib/OPL.h"
++#include "soundlib/Sndfile.h"
++
++namespace openmpt {
++
++bool module_impl::set_channel_mute( std::int32_t channel, bool mute ) {
++	using namespace OpenMPT;
++	const CHANNELINDEX numChannels = m_sndFile->GetNumChannels();
++	if ( channel < 0 || channel >= numChannels ) {
++		return false;
++	}
++	// CHN_MUTE in ChnSettings is the file's own mute, CHN_SYNCMUTE is ours.
++	m_sndFile->ChnSettings[ channel ].dwFlags.set( CHN_SYNCMUTE, mute );
++	const bool silent = mute || m_sndFile->ChnSettings[ channel ].dwFlags[ CHN_MUTE ];
++	for ( CHANNELINDEX slot = 0; slot < MAX_CHANNELS; ++slot ) {
++		ModChannel & chn = m_sndFile->m_PlayState.Chn[ slot ];
++		const bool belongs = slot < numChannels ? slot == channel : chn.nMasterChn == channel + 1;
++		if ( !belongs ) {
++			continue;
++		}
++		chn.dwFlags.set( CHN_SYNCMUTE, silent );
++		// Muted OPL voices get no more volume updates, so a sounding note
++		// would go on forever.
++		if ( silent && chn.dwFlags[ CHN_ADLIB ] && m_sndFile->m_opl ) {
++			m_sndFile->m_opl->NoteCut( slot );
++		}
++	}
++	return true;
++}
++
++} // namespace openmpt
+diff --git a/libopenmpt/libopenmpt_channel_mute.h b/libopenmpt/libopenmpt_channel_mute.h
+new file mode 100644
+index 0000000..76745e9
+--- /dev/null
++++ b/libopenmpt/libopenmpt_channel_mute.h
+@@ -0,0 +1,34 @@
++/*
++ * libopenmpt_channel_mute.h
++ * -------------------------
++ * Purpose: OpenMPTKit extension. Silence pattern channels without changing
++ *          how the song plays.
++ * Notes  : Not part of upstream libopenmpt; carried as a patch by OpenMPTKit
++ *          (patches/05-channel-mute.patch).
++ *          Like every other libopenmpt call, this must not run concurrently
++ *          with rendering on the same module.
++ * License: BSD (see LICENSE)
++ */
++
++#ifndef LIBOPENMPT_CHANNEL_MUTE_H
++#define LIBOPENMPT_CHANNEL_MUTE_H
++
++#include "libopenmpt.h"
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Mutes or unmutes `channel` (0-based) and its background voices. The channel
++ * keeps running, effects included, and is only left out of the mix. The mute
++ * survives seeking. A channel that the file itself mutes stays muted. Never
++ * allocates. Returns 1 on success, 0 if there is no such channel. */
++LIBOPENMPT_API int openmpt_module_set_channel_mute( openmpt_module * mod, int32_t channel, int mute );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* LIBOPENMPT_CHANNEL_MUTE_H */
+diff --git a/libopenmpt/libopenmpt_impl.hpp b/libopenmpt/libopenmpt_impl.hpp
+index b8a02db..f1fe834 100644
+--- a/libopenmpt/libopenmpt_impl.hpp
++++ b/libopenmpt/libopenmpt_impl.hpp
+@@ -253,6 +253,8 @@ public:
+ 	// OpenMPTKit sample-data extension, see libopenmpt_sample_data.cpp
+ 	bool get_sample_info( std::int32_t sample, ::openmpt_sample_info & info ) const;
+ 	std::int32_t read_sample_data( std::int32_t sample, std::int32_t channel, float * frames, std::int32_t capacity ) const;
++	// OpenMPTKit channel-mute extension, see libopenmpt_channel_mute.cpp
++	bool set_channel_mute( std::int32_t channel, bool mute );
+ 	std::int32_t get_num_subsongs() const;
+ 	std::int32_t get_num_channels() const;
+ 	std::int32_t get_num_orders() const;
+diff --git a/soundlib/Snd_fx.cpp b/soundlib/Snd_fx.cpp
+index ba1432a..b07eb24 100644
+--- a/soundlib/Snd_fx.cpp
++++ b/soundlib/Snd_fx.cpp
+@@ -6361,7 +6361,8 @@ void CSoundFile::SetTempo(PlayState &playState, TEMPO param, bool setFromUI) con
+ 
+ void CSoundFile::PatternLoop(PlayState &state, CHANNELINDEX nChn, ModCommand::PARAM param) const
+ {
+-	if(m_playBehaviour[kST3NoMutedChannels] && state.Chn[nChn].dwFlags[CHN_MUTE | CHN_SYNCMUTE])
++	// OpenMPTKit channel-mute extension: look at the mute flag from the file, not at a mute by the listener.
++	if(m_playBehaviour[kST3NoMutedChannels] && ChnSettings[nChn].dwFlags[CHN_MUTE])
+ 		return;  // not even effects are processed on muted S3M channels
+ 
+ 	// ST3 doesn't have per-channel pattern loop memory.

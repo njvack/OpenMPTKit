@@ -2,5 +2,8 @@ module Clibopenmpt {
     header "../libopenmpt/libopenmpt.h"
     header "../libopenmpt/libopenmpt_voice_state.h"
     header "../libopenmpt/libopenmpt_song_timeline.h"
+    header "../libopenmpt/libopenmpt_sample_data.h"
+    header "../libopenmpt/libopenmpt_channel_mute.h"
+    header "../libopenmpt/libopenmpt_format_traits.h"
     export *
 }

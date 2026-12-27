@@ -46,6 +46,10 @@ public final class Renderer {
 
     public func setControl(_ control: Module.Control) { module.setControl(control) }
 
+    /// Silence a pattern channel or let it sound again. See
+    /// ``Module/setMuted(_:channel:)``.
+    public func setMuted(_ isMuted: Bool, channel: Int) { module.setMuted(isMuted, channel: channel) }
+
     /// Current state, read directly from the module (not extrapolated).
     public var state: PlaybackState {
         let tick = module.tickState

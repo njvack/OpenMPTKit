@@ -17,6 +17,12 @@ Sources/OpenMPTKit/     Swift API
   PlaybackState.swift   PlaybackState, PlaybackEvent, ChannelVU
   VoiceState.swift      Per-voice mixer state (from the patch), PitchMode
   ModuleInfo.swift      Sendable read-only metadata and pattern data
+  SampleData.swift      A sample's waveform and loop points (from the patch)
+  PatternCell.swift     One decoded pattern cell
+  Effect.swift          What pattern effects do, independent of format
+  EffectDecoder.swift   libopenmpt's commands and parameters to Effect, per format
+  OutputHistory.swift   Recent output for scopes: the buffer the render thread fills
+  LibOpenMPT.swift      Version, credits and license of the vendored library
   SongTimeline.swift    Played rows in order with start times (from the patch)
   Module.swift          Non-Sendable libopenmpt handle
   Renderer.swift        Single-owner offline rendering

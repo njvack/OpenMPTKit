@@ -35,6 +35,7 @@ public struct VoiceState: Sendable, Hashable {
         public static let backwards = Flags(rawValue: OPENMPT_VOICE_BACKWARDS)
         public static let sixteenBit = Flags(rawValue: OPENMPT_VOICE_16BIT)
         public static let stereo = Flags(rawValue: OPENMPT_VOICE_STEREO)
+        /// Silenced, by the file or by `Player.setMutedChannels(_:)`.
         public static let muted = Flags(rawValue: OPENMPT_VOICE_MUTED)
         /// AdLib/OPL FM voice: there is no sample position.
         public static let opl = Flags(rawValue: OPENMPT_VOICE_OPL)

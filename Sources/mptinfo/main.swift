@@ -25,6 +25,8 @@ for path in CommandLine.arguments.dropFirst() {
     if !mod.artist.isEmpty { print("Artist:     \(mod.artist)") }
     if !mod.date.isEmpty   { print("Date:       \(mod.date)") }
     print("Format:     \(mod.typeLong) (\(mod.type))")
+    if !mod.originalTypeLong.isEmpty { print("Original:   \(mod.originalTypeLong)") }
+    if !mod.containerLong.isEmpty { print("Container:  \(mod.containerLong)") }
     if !mod.tracker.isEmpty { print("Tracker:    \(mod.tracker)") }
     print("Channels:   \(mod.numChannels)")
     print("Orders:     \(mod.numOrders)")
@@ -44,9 +46,16 @@ for path in CommandLine.arguments.dropFirst() {
         }
     }
 
-    if !mod.message.isEmpty {
+    if !mod.warnings.isEmpty {
+        print("Warnings:")
+        for warning in mod.warnings {
+            print("  \(warning)")
+        }
+    }
+
+    if !mod.rawMessage.isEmpty {
         print("Message:")
-        for line in mod.message.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in mod.rawMessage.split(separator: "\n", omittingEmptySubsequences: false) {
             print("  \(line)")
         }
     }
