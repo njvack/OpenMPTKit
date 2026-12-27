@@ -108,8 +108,8 @@ struct FixedQueue<Element>: ~Copyable, @unchecked Sendable {
 enum Command: Sendable {
     case seekSeconds(Double)
     case seekOrderRow(order: Int, row: Int)
-    case selectSubsong(Int)
-    case repeatCount(Int)
+    case selectSubsong(Int, loop: LoopSection?)
+    case looping(Looping)
     case renderParameter(Module.RenderParameter)
     case control(Module.Control)
     case paused(Bool)
@@ -511,10 +511,11 @@ final class RealtimeCore {
     private var lastOrder: Int32 = -1
     private var lastRow: Int32 = -1
     private var lastSubsong: Int32 = .min
+    private var looper: Looper
     /// Events dropped because both event queues were full (should stay 0).
     private(set) var droppedEvents = 0
 
-    init(renderer: Renderer, shared: PlayerShared, stagingCapacity: Int? = nil) {
+    init(renderer: Renderer, shared: PlayerShared, loop: LoopSection? = nil, stagingCapacity: Int? = nil) {
         self.renderer = renderer
         self.shared = shared
         staging = SnapshotRing(
@@ -524,6 +525,8 @@ final class RealtimeCore {
         )
         pending = .allocate(capacity: PlayerShared.commandCapacity)
         lastSubsong = Int32(renderer.module.selectedSubsong)
+        looper = Looper(section: loop, sampleRate: renderer.sampleRate)
+        looper.arm(renderer.module)
         // Publish an initial snapshot (stamp 0) so readers always see a state.
         snapshot(stamp: 0, frames: 0)
         shared.snapshots.withLock { staging.drain(into: &$0) }
@@ -549,6 +552,11 @@ final class RealtimeCore {
 
         var done = 0
         while done < frames {
+            if !paused, !ended, looper.isFadeComplete {
+                ended = true
+                snapshot(stamp: stamp(done), frames: 0)
+                emit(RawEvent(stamp: stamp(done), kind: .ended))
+            }
             if paused || ended {
                 (left + done).update(repeating: 0, count: frames - done)
                 (right + done).update(repeating: 0, count: frames - done)
@@ -558,8 +566,12 @@ final class RealtimeCore {
             let startsTick = tick.framesUntilTickEnd == 0
             // At a tick boundary, render one frame so libopenmpt processes
             // the new tick; then snapshot it and render the rest of the tick.
-            let n = startsTick ? 1 : min(frames - done, tick.framesUntilTickEnd)
+            let n = startsTick ? 1 : min(frames - done, tick.framesUntilTickEnd, looper.framesUntilSilent)
             let produced = renderer.render(left: left + done, right: right + done, frameCount: n)
+            if startsTick {
+                looper.countLoops(renderer.module)
+            }
+            looper.fade(left: left + done, right: right + done, frames: produced)
             if produced < n {
                 (left + done + produced).update(repeating: 0, count: n - produced)
                 (right + done + produced).update(repeating: 0, count: n - produced)
@@ -607,19 +619,23 @@ final class RealtimeCore {
         for i in 0..<n {
             switch (pending + i).move() {
             case .seekSeconds(let s):
-                renderer.seek(toSeconds: s)
+                looper.seek(renderer.module, toSeconds: s)
                 didSeek(at: stamp)
                 changed = true
             case .seekOrderRow(let o, let r):
                 renderer.seek(order: o, row: r)
+                looper.restart(renderer.module)
                 didSeek(at: stamp)
                 changed = true
-            case .selectSubsong(let s):
+            case .selectSubsong(let s, let loop):
                 renderer.selectSubsong(s)
+                looper.section = loop
+                looper.restart(renderer.module)
                 ended = false
                 changed = true
-            case .repeatCount(let c):
-                renderer.setRepeatCount(c)
+            case .looping(let l):
+                looper.looping = l
+                looper.arm(renderer.module)
             case .renderParameter(let p):
                 renderer.setRenderParameter(p)
             case .control(let c):
@@ -643,7 +659,7 @@ final class RealtimeCore {
                 if !stopped {
                     paused = true
                     stopped = true
-                    renderer.seek(toSeconds: 0)
+                    looper.seek(renderer.module, toSeconds: 0)
                     ended = false
                     lastOrder = -1
                     lastRow = -1
@@ -665,7 +681,7 @@ final class RealtimeCore {
         lastOrder = -1
         lastRow = -1
         emit(RawEvent(stamp: stamp, kind: .seeked,
-                      a: Int32(m.currentOrder), b: Int32(m.currentRow), seconds: m.positionSeconds))
+                      a: Int32(m.currentOrder), b: Int32(m.currentRow), seconds: m.positionSeconds + looper.positionOffset))
     }
 
     private func emit(_ event: RawEvent) {
@@ -677,10 +693,12 @@ final class RealtimeCore {
         let module = renderer.module
         let tick = module.tickState
         let paused = self.paused, ended = self.ended
+        let positionSeconds = module.positionSeconds + looper.positionOffset
+        let gain = looper.gain
         staging.append { s, vu, voices in
             s.stamp = stamp
             s.frames = Int32(clamping: frames)
-            s.positionSeconds = module.positionSeconds
+            s.positionSeconds = positionSeconds
             s.tempo = module.currentTempo
             s.order = Int32(module.currentOrder)
             s.pattern = Int32(module.currentPattern)
@@ -693,7 +711,7 @@ final class RealtimeCore {
             s.isPaused = paused
             s.hasEnded = ended
             for c in 0..<vu.count {
-                vu[c] = ChannelVU(left: module.channelVULeft(c), right: module.channelVURight(c))
+                vu[c] = ChannelVU(left: module.channelVULeft(c) * gain, right: module.channelVURight(c) * gain)
             }
             s.voiceCount = voices.isEmpty ? 0 : Int32(module.voiceStates(into: voices))
         }

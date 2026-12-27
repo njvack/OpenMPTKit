@@ -101,6 +101,7 @@ try engine.start()
 
 player.seek(order: 3)                   // queued; applied on the next render callback
 player.setControl(.emulateAmiga(true))
+player.setLooping(.repeats(1, fadeOut: 8))  // go around once more, then fade
 player.pause()
 ```
 
@@ -155,8 +156,11 @@ let cells = info.rowFormatted(pattern: 0, row: 0)
 if let timeline = info.timeline() {
     let intro = timeline.rows[..<(timeline.loopStartIndex ?? 0)]
     let now = timeline.index(atSeconds: player.state.positionSeconds)
+    let length = timeline.durationSeconds(looping: .repeats(1, fadeOut: 8))
 }
 ```
+
+`positionSeconds` counts from the start of the song and keeps going up when it loops; `player.seek(toSeconds:)` takes the same times, including ones in a repeat or the fade. `timeline.secondsInFirstPass(at:)` folds a time back into one trip through the song.
 
 `Module.supportedExtensions` lists the extensions libopenmpt can load (lower-case, no dot), for file-picker filters; `Module.isExtensionSupported(_:)` checks one, ignoring case.
 

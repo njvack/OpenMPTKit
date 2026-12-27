@@ -308,7 +308,26 @@ public final class Module {
         }
         let restart = (order: Int(raw.restart_order), row: Int(raw.restart_row))
         let loopStartIndex = rows.firstIndex { $0.order == restart.order && $0.row == restart.row }
-        return SongTimeline(rows: rows, loopStartIndex: loopStartIndex, durationSeconds: raw.duration)
+        return SongTimeline(
+            rows: rows,
+            loopStartIndex: loopStartIndex,
+            durationSeconds: raw.duration,
+            isWrittenToLoop: loopStartIndex.map { $0 > 0 || jumpsBack(from: rows[rows.count - 1], to: rows[$0]) } ?? false
+        )
+    }
+
+    /// Whether `last` has a position jump that leads to `target`. A jump past
+    /// the end of the order list also starts the song over, but composers use
+    /// it to end a song, so it doesn't count.
+    private func jumpsBack(from last: SongTimeline.Row, to target: SongTimeline.Row) -> Bool {
+        let positionJump = 12  // CMD_POSITIONJUMP in soundlib/modcommand.h, the same for every format
+        return (0..<numChannels).contains { channel in
+            func raw(_ field: CellField) -> Int {
+                Int(cellRaw(pattern: last.pattern, row: last.row, channel: channel, field: field))
+            }
+            // A jump can land on a skipped order just before the target.
+            return raw(.effect) == positionJump && raw(.parameter) <= target.order
+        }
     }
 
     // MARK: - Playback
@@ -334,6 +353,10 @@ public final class Module {
     public func setRepeatCount(_ count: Int32) {
         _ = openmpt_module_set_repeat_count(handle, count)
     }
+
+    /// Repeats left. Goes down by one each time the song loops, unless it
+    /// repeats forever.
+    var repeatCount: Int32 { openmpt_module_get_repeat_count(handle) }
 
     /// Seek to the start of `row` in the pattern at `order`. Returns the
     /// resulting position in seconds.

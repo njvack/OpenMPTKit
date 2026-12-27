@@ -12,6 +12,8 @@ Sources/Clibopenmpt/    Vendored libopenmpt source. Don't edit by hand (see belo
 Sources/OpenMPTKit/     Swift API
   Player.swift          Sendable real-time player (AVAudioSourceNode)
   Realtime.swift        Render-thread core: command queue, per-tick snapshots, events
+  Looping.swift         What to do at the loop point: repeats and fade
+  Looper.swift          Render-thread side of Looping: counts loops, applies the fade
   PlaybackState.swift   PlaybackState, PlaybackEvent, ChannelVU
   VoiceState.swift      Per-voice mixer state (from the patch), PitchMode
   ModuleInfo.swift      Sendable read-only metadata and pattern data
