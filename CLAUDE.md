@@ -15,6 +15,7 @@ Sources/OpenMPTKit/     Swift API
   PlaybackState.swift   PlaybackState, PlaybackEvent, ChannelVU
   VoiceState.swift      Per-voice mixer state (from the patch), PitchMode
   ModuleInfo.swift      Sendable read-only metadata and pattern data
+  SongTimeline.swift    Played rows in order with start times (from the patch)
   Module.swift          Non-Sendable libopenmpt handle
   Renderer.swift        Single-owner offline rendering
 Sources/mptinfo/        CLI: print metadata

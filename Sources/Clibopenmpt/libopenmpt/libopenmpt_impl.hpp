@@ -58,6 +58,7 @@ struct DithersWrapperOpenMPT;
 
 struct openmpt_voice_state; // OpenMPTKit: libopenmpt_voice_state.h
 struct openmpt_tick_state;  // OpenMPTKit: libopenmpt_voice_state.h
+struct openmpt_timeline;    // OpenMPTKit: libopenmpt_song_timeline.h
 
 namespace openmpt {
 
@@ -246,6 +247,8 @@ public:
 	void get_tick_state( ::openmpt_tick_state & state ) const;
 	std::int32_t get_pitch_mode() const;
 	std::int32_t get_voice_states( ::openmpt_voice_state * states, std::int32_t capacity ) const;
+	// OpenMPTKit song-timeline extension, see libopenmpt_song_timeline.cpp
+	void get_timeline( std::int32_t subsong, ::openmpt_timeline & timeline ) const;
 	std::int32_t get_num_subsongs() const;
 	std::int32_t get_num_channels() const;
 	std::int32_t get_num_orders() const;

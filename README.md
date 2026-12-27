@@ -56,6 +56,8 @@ directory and a handful of unrelated tool files are excluded via
   table doesn't reference factory functions that aren't built on macOS.
 - `patches/02-voice-state.patch` — adds `libopenmpt_voice_state.h`: `openmpt_module_get_voice_states()` copies each mixer voice (`CSoundFile::m_PlayState.Chn[]`) into a flat struct, plus `openmpt_module_get_pitch_mode()`, `openmpt_module_get_max_voices()` and `openmpt_module_get_tick_state()` (frames left in the current tick, frames per tick, tick, ticks per row, fade-out flag). The implementation is a new file, `libopenmpt_voice_state.cpp`; existing upstream files only gain declarations (`libopenmpt_impl.hpp`), four C wrappers (`libopenmpt_c.cpp`) and one read-only accessor in `soundlib/PlayState.h` (`RemainingTickSamples()`), so it should survive upstream updates with at most a rebase of those hunks.
 
+- `patches/03-song-timeline.patch` — adds `libopenmpt_song_timeline.h`: `openmpt_module_get_timeline()` returns every played row of a sub-song in order with start times, plus the loop point and duration, from one pass of the sequencer libopenmpt already uses for song length (`CSoundFile::GetLength`). Upstream files gain a row callback in `GetLengthTarget` (`soundlib/Sndfile.h`), one call to it in `soundlib/Snd_fx.cpp`, a declaration and two C wrappers; the implementation is the new `libopenmpt_song_timeline.cpp`.
+
 ## Building
 
 ```
@@ -147,6 +149,15 @@ print(info.title, info.typeLong, info.numChannels)
 let cells = info.rowFormatted(pattern: 0, row: 0)
 ```
 
+`info.timeline()` returns a `SongTimeline`: every row in the order it plays, with start times and the loop point, after pattern breaks, jumps, loops and tempo changes. It's one sequencer pass without rendering (about a millisecond), so compute it once at load. Apps use it for scrolling pattern views, song length and repeat handling.
+
+```swift
+if let timeline = info.timeline() {
+    let intro = timeline.rows[..<(timeline.loopStartIndex ?? 0)]
+    let now = timeline.index(atSeconds: player.state.positionSeconds)
+}
+```
+
 `Module.supportedExtensions` lists the extensions libopenmpt can load (lower-case, no dot), for file-picker filters; `Module.isExtensionSupported(_:)` checks one, ignoring case.
 
 ### Low level
@@ -182,8 +193,8 @@ interrupt.
 
 ## Caveats
 
-- Voice and tick state come from `patches/02-voice-state.patch`, not upstream
-  libopenmpt. Sample *data* (waveforms) is not exposed yet.
+- Voice and tick state come from `patches/02-voice-state.patch`, and the song
+  timeline from `patches/03-song-timeline.patch`, not upstream libopenmpt. Sample *data* (waveforms) is not exposed yet.
 - Per-tracker quirk selection is auto-detected from the file and cannot be
   overridden — which is almost always what you want.
 - macOS 27+ / iOS 27+, Swift 6.4+ toolchain, Swift 6 language mode.
