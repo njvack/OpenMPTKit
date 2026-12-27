@@ -145,6 +145,11 @@ struct GetLengthTarget
 		SeekSeconds,    // Seek to given time.
 	} mode;
 
+	// OpenMPTKit song-timeline extension: called once for every row that is
+	// played, with the time at which the row starts.
+	void (*rowCallback)(void *context, ORDERINDEX order, ROWINDEX row, double seconds) = nullptr;
+	void *rowCallbackContext = nullptr;
+
 	// Don't seek, i.e. return complete module length.
 	GetLengthTarget(bool allSongs = false)
 	{

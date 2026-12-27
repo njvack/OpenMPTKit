@@ -90,3 +90,11 @@ Upstream files change only slightly: declarations in `libopenmpt_impl.hpp`, four
 Like every libopenmpt call, the voice-state functions must not run concurrently with rendering on the same module. `Player` calls them on the render thread, between render calls, and hands the copies to other threads.
 
 libopenmpt never mixes across a tick boundary within one render chunk. `Player` uses `get_tick_state` to split each render callback at tick boundaries (the audio is bit-identical; a test checks this) and stores one snapshot per tick. State then describes what was rendered, not what is audible, so `Player.state` picks the snapshot that matches the current host time minus output latency and extrapolates positions within the tick.
+
+## The song-timeline patch
+
+A player needs the whole song up front: which rows play in what order, when, and where a song loops back. That drives scrolling pattern views, song length and repeat settings. libopenmpt's public API gets close: `openmpt_module_get_time_at_position(order, row)` gives the time a row first plays, and sorting every (order, row) by it gives the play order. But it reports only the first play, so pattern loops collapse, and it runs the sequencer from the top on every call. On an 8,192-row module that was 4.7 s.
+
+`patches/03-song-timeline.patch` instead hooks the sequencer pass libopenmpt already runs for song length (`CSoundFile::GetLength` in `soundlib/Snd_fx.cpp`). `GetLengthTarget` gains an optional C-style row callback, which `GetLength` calls once per played row with the time it starts. The new `libopenmpt_song_timeline.cpp` collects the rows and returns them through `openmpt_module_get_timeline()`, with the loop point (`restartOrder`/`restartRow`) and duration from the same pass. The same 8,192-row module takes about 1 ms.
+
+The rows match what rendering plays: a test renders libopenmpt's test modules tick by tick and compares. Start times share `GetLength`'s accuracy: exact to the frame on the MOD, S3M and XM test files, but about 11% off on `test.mptm`. The Swift side, `SongTimeline`, maps each row's order to its pattern and turns the loop point into an index into `rows`.

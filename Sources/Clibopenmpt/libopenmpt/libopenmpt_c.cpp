@@ -17,6 +17,7 @@
 #include "libopenmpt.h"
 #include "libopenmpt_ext.h"
 #include "libopenmpt_voice_state.h"
+#include "libopenmpt_song_timeline.h"
 
 #include "libopenmpt_impl.hpp"
 #include "libopenmpt_ext_impl.hpp"
@@ -1114,6 +1115,27 @@ int32_t openmpt_module_get_pitch_mode( openmpt_module * mod ) {
 		openmpt::report_exception( __func__, mod );
 	}
 	return 0;
+}
+int openmpt_module_get_timeline( openmpt_module * mod, int32_t subsong, openmpt_timeline * timeline ) {
+	try {
+		openmpt::interface::check_soundfile( mod );
+		if ( !timeline ) {
+			return 0;
+		}
+		mod->impl->get_timeline( subsong, *timeline );
+		return 1;
+	} catch ( ... ) {
+		openmpt::report_exception( __func__, mod );
+	}
+	return 0;
+}
+void openmpt_timeline_free( openmpt_timeline * timeline ) {
+	if ( !timeline ) {
+		return;
+	}
+	std::free( timeline->rows );
+	timeline->rows = nullptr;
+	timeline->count = 0;
 }
 int32_t openmpt_module_get_voice_states( openmpt_module * mod, openmpt_voice_state * states, int32_t capacity ) {
 	try {

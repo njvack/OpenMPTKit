@@ -65,3 +65,59 @@ enum Fixtures {
         return url
     }()
 }
+
+extension Fixtures {
+    /// A pattern effect on channel 1 of a generated MOD.
+    struct Effect {
+        let pattern: Int
+        let row: Int
+        /// ProTracker effect number, 0x0–0xF (e.g. 0xB jump, 0xD break, 0xE extended).
+        let command: UInt8
+        let parameter: UInt8
+    }
+
+    /// A 4-channel MOD with the given order list, `patternCount` empty
+    /// patterns, a note on channel 2 every 16 rows, and `effects` on
+    /// channel 1. Default speed 6, tempo 125, so a row lasts 0.12 s.
+    static func mod(orders: [Int], patternCount: Int, effects: [Effect] = []) -> Data {
+        var d = Data()
+        func ascii(_ s: String, _ n: Int) {
+            var bytes = Array(s.utf8.prefix(n))
+            bytes += [UInt8](repeating: 0, count: n - bytes.count)
+            d.append(contentsOf: bytes)
+        }
+        func be16(_ v: Int) { d.append(contentsOf: [UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)]) }
+
+        let sample: [UInt8] = (0..<32).map { $0 < 16 ? 0x40 : 0xC0 }
+        ascii("OpenMPTKit flow", 20)
+        for i in 0..<31 {
+            ascii(i == 0 ? "square" : "", 22)
+            be16(i == 0 ? sample.count / 2 : 0)
+            d.append(0)
+            d.append(i == 0 ? 64 : 0)
+            be16(0)
+            be16(i == 0 ? sample.count / 2 : 1)
+        }
+        d.append(UInt8(orders.count))
+        d.append(127)
+        var orderBytes = [UInt8](repeating: 0, count: 128)
+        for (i, p) in orders.enumerated() { orderBytes[i] = UInt8(p) }
+        d.append(contentsOf: orderBytes)
+        ascii("M.K.", 4)
+
+        for pattern in 0..<patternCount {
+            for row in 0..<64 {
+                let effect = effects.first { $0.pattern == pattern && $0.row == row }
+                d.append(contentsOf: [0, 0, effect?.command ?? 0, effect?.parameter ?? 0])
+                if row % 16 == 0 {
+                    d.append(contentsOf: [0x01, 0xAC, 0x10, 0x00])  // C-2, sample 1
+                } else {
+                    d.append(contentsOf: [0, 0, 0, 0])
+                }
+                d.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0])
+            }
+        }
+        d.append(contentsOf: sample)
+        return d
+    }
+}

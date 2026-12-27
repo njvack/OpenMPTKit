@@ -62,6 +62,18 @@ public final class ModuleInfo: Sendable {
         self.module = Mutex(module)
     }
 
+    // MARK: - Song timeline
+
+    /// Every row of `subsong` in play order, with start times. See
+    /// ``SongTimeline``. Safe from any thread; it takes the lock for the
+    /// length of one sequencer pass (milliseconds), so compute it once per
+    /// subsong and keep it.
+    ///
+    /// - Precondition: `subsong` is in `0..<numSubsongs`.
+    public func timeline(subsong: Int = 0) -> SongTimeline? {
+        module.withLock { $0.timeline(subsong: subsong) }
+    }
+
     // MARK: - Pattern data
 
     public func rowsInPattern(_ pattern: Int) -> Int {

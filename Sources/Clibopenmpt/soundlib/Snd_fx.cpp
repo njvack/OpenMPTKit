@@ -571,6 +571,9 @@ std::vector<GetLengthType> CSoundFile::GetLength(enmGetLengthResetMode adjustMod
 		if(ignoreRow)
 			continue;
 
+		if(target.rowCallback)
+			target.rowCallback(target.rowCallbackContext, playState.m_nCurrentOrder, playState.m_nRow, memory.elapsedTime);
+
 		// For various effects, we need to know first how many ticks there are in this row.
 		const ModCommand *p = Patterns[playState.m_nPattern].GetpModCommand(playState.m_nRow, 0);
 		const bool ignoreMutedChn = m_playBehaviour[kST3NoMutedChannels];

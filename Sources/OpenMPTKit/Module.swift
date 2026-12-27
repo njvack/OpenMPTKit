@@ -279,6 +279,38 @@ public final class Module {
         return raw.prefix(n).map(VoiceState.init)
     }
 
+    // MARK: - Song timeline
+
+    /// Every row of `subsong` in play order, with start times. See
+    /// ``SongTimeline``.
+    ///
+    /// Runs libopenmpt's sequencer over the whole subsong without rendering:
+    /// a few milliseconds for a typical module. Doesn't change the playback
+    /// position. Returns `nil` only if libopenmpt fails (out of memory).
+    ///
+    /// - Precondition: `subsong` is in `0..<numSubsongs`.
+    public func timeline(subsong: Int = 0) -> SongTimeline? {
+        precondition((0..<numSubsongs).contains(subsong), "subsong \(subsong) out of range 0..<\(numSubsongs)")
+        var raw = openmpt_timeline()
+        guard openmpt_module_get_timeline(handle, Int32(subsong), &raw) != 0 else {
+            return nil
+        }
+        defer { openmpt_timeline_free(&raw) }
+
+        let played = UnsafeBufferPointer(start: raw.rows, count: Int(raw.count))
+        let rows = played.map {
+            SongTimeline.Row(
+                order: Int($0.order),
+                pattern: patternForOrder(Int($0.order)),
+                row: Int($0.row),
+                startSeconds: $0.seconds
+            )
+        }
+        let restart = (order: Int(raw.restart_order), row: Int(raw.restart_row))
+        let loopStartIndex = rows.firstIndex { $0.order == restart.order && $0.row == restart.row }
+        return SongTimeline(rows: rows, loopStartIndex: loopStartIndex, durationSeconds: raw.duration)
+    }
+
     // MARK: - Playback
 
     /// Total duration of the (currently selected sub-)song in seconds.
