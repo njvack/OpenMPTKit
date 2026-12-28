@@ -1,0 +1,111 @@
+Expose the OPL3 registers behind AdLib voices (OpenMPTKit extension).
+
+libopenmpt plays AdLib instruments by writing registers of an emulated OPL3
+chip, which is the only sound chip it emulates. This adds the chip voice and
+its register values to openmpt_voice_state (from 02-voice-state.patch), for
+voices with OPENMPT_VOICE_OPL.
+
+The emulator has no way to read registers back, so class OPL in
+soundlib/OPL.h now keeps the last value written to each: one array, one
+assignment in OPL::Port(), and one accessor declaration. The accessor's
+implementation is in libopenmpt/libopenmpt_voice_state.cpp. The audio
+doesn't change.
+
+diff --git a/libopenmpt/libopenmpt_voice_state.cpp b/libopenmpt/libopenmpt_voice_state.cpp
+index 78d8a45..9640c29 100644
+--- a/libopenmpt/libopenmpt_voice_state.cpp
++++ b/libopenmpt/libopenmpt_voice_state.cpp
+@@ -16,8 +16,32 @@
+ #include "libopenmpt_impl.hpp"
+ 
+ #include "soundlib/Sndfile.h"
++#include "soundlib/OPL.h"
+ 
+ #include <algorithm>
++#include <array>
++
++OPENMPT_NAMESPACE_BEGIN
++
++bool OPL::GetVoiceRegisters( CHANNELINDEX c, uint8 & voice, std::array<Value, 13> & values ) const {
++	voice = GetVoice( c );
++	if ( voice == OPL_CHANNEL_INVALID ) {
++		return false;
++	}
++	std::size_t i = 0;
++	const Register modulator = OperatorToRegister( voice );
++	for ( const Register base : { AM_VIB, KSL_LEVEL, ATTACK_DECAY, SUSTAIN_RELEASE, WAVE_SELECT } ) {
++		values[ i++ ] = m_registers[ base + modulator ];
++		values[ i++ ] = m_registers[ base + modulator + 3 ];
++	}
++	const Register channel = ChannelToRegister( voice );
++	for ( const Register base : { FNUM_LOW, KEYON_BLOCK, FEEDBACK_CONNECTION } ) {
++		values[ i++ ] = m_registers[ base + channel ];
++	}
++	return true;
++}
++
++OPENMPT_NAMESPACE_END
+ 
+ namespace openmpt {
+ 
+@@ -116,6 +140,14 @@ static void fill_voice_state( const OpenMPT::CSoundFile & sndFile, OpenMPT::CHAN
+ 	out.right_gain = static_cast<float>( chn.rightVol ) * ( 1.0f / 4096.0f );
+ 	out.vu_left = chn.nLeftVU * ( 1.0f / 128.0f );
+ 	out.vu_right = chn.nRightVU * ( 1.0f / 128.0f );
++
++	out.opl_voice = -1;
++	uint8 oplVoice = 0;
++	std::array<OPL::Value, 13> oplRegisters{};
++	if ( opl && sndFile.m_opl && sndFile.m_opl->GetVoiceRegisters( slot, oplVoice, oplRegisters ) ) {
++		out.opl_voice = oplVoice;
++		std::copy( oplRegisters.begin(), oplRegisters.end(), out.opl_registers );
++	}
+ }
+ 
+ std::int32_t module_impl::get_voice_states( openmpt_voice_state * states, std::int32_t capacity ) const {
+diff --git a/libopenmpt/libopenmpt_voice_state.h b/libopenmpt/libopenmpt_voice_state.h
+index c90e26c..19a5caa 100644
+--- a/libopenmpt/libopenmpt_voice_state.h
++++ b/libopenmpt/libopenmpt_voice_state.h
+@@ -72,6 +72,8 @@ typedef struct openmpt_voice_state {
+ 	float right_gain;
+ 	float vu_left;           /* same as openmpt_module_get_current_channel_vu_left */
+ 	float vu_right;
++	int32_t opl_voice;       /* OPL3 voice, 0..17; -1 = none */
++	uint8_t opl_registers[13]; /* last writes for that voice: 0x20, 0x40, 0x60, 0x80 and 0xE0, each modulator then carrier; then 0xA0, 0xB0, 0xC0 */
+ } openmpt_voice_state;
+ 
+ typedef struct openmpt_tick_state {
+diff --git a/soundlib/OPL.cpp b/soundlib/OPL.cpp
+index afc305a..53bc7a2 100644
+--- a/soundlib/OPL.cpp
++++ b/soundlib/OPL.cpp
+@@ -320,6 +320,7 @@ void OPL::Reset()
+ 
+ void OPL::Port(CHANNELINDEX c, OPL::Register reg, OPL::Value value)
+ {
++	m_registers[reg & 0x1FF] = value;
+ 	if(!m_logger)
+ 		m_opl->Port(reg, value);
+ 	else
+diff --git a/soundlib/OPL.h b/soundlib/OPL.h
+index 214a006..096c261 100644
+--- a/soundlib/OPL.h
++++ b/soundlib/OPL.h
+@@ -96,6 +96,8 @@ public:
+ 	bool IsActive(CHANNELINDEX c) const { return GetVoice(c) != OPL_CHANNEL_INVALID; }
+ 	void MoveChannel(CHANNELINDEX from, CHANNELINDEX to);
+ 	void Reset();
++	// OpenMPTKit: last values written for the voice playing channel c (see libopenmpt_voice_state.cpp)
++	bool GetVoiceRegisters(CHANNELINDEX c, uint8 &voice, std::array<Value, 13> &values) const;
+ 
+ 	// A list of all registers for channels and operators if oplCh == 0xFF, otherwise all registers for the given channel and its operators
+ 	static std::vector<Register> AllVoiceRegisters(uint8 oplCh = 0xFF);
+@@ -128,6 +130,7 @@ protected:
+ 	std::array<CHANNELINDEX, OPL_CHANNELS> m_OPLtoChan;
+ 	std::array<uint8, MAX_CHANNELS> m_ChanToOPL;
+ 	std::array<OPLPatch, OPL_CHANNELS> m_Patches;
++	std::array<Value, 0x200> m_registers{};  // OpenMPTKit: the chip can't be read back
+ 
+ 	bool m_isActive = false;
+ };

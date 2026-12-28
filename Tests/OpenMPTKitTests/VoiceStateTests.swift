@@ -112,3 +112,35 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
     let o = VoiceState(raw).advanced(byFrames: 10)
     #expect(o.position == 32)
 }
+
+@Test func adlibVoicesHaveTheChipsRegisters() throws {
+    let module = try Module(data: Fixtures.adlibS3MData)
+    renderSeconds(module, 0.05)
+    let voice = try #require(module.voices.first)
+    #expect(voice.flags.contains(.opl))
+    let opl = try #require(voice.opl)
+    let patch = Fixtures.adlibPatch
+    #expect(opl.voice == 0)
+    #expect([opl.modulator.characteristics, opl.carrier.characteristics] == [patch[0], patch[1]])
+    #expect(opl.modulator.level == patch[2])
+    #expect([opl.modulator.attackDecay, opl.carrier.attackDecay] == [patch[4], patch[5]])
+    #expect([opl.modulator.sustainRelease, opl.carrier.sustainRelease] == [patch[6], patch[7]])
+    #expect([opl.modulator.waveform, opl.carrier.waveform] == [patch[8], patch[9]])
+    #expect(opl.feedbackConnection & 0x0F == patch[10])
+    #expect(opl.isKeyOn)
+
+    // The chip plays at F-number × 49716 / 2^(20 − block) Hz.
+    let fNumber = Double(Int(opl.keyOnBlock & 3) << 8 | Int(opl.frequencyLow))
+    let block = Int(opl.keyOnBlock >> 2 & 7)
+    #expect(fNumber > 0)
+    #expect(fNumber * 49_716 / Double(1 << (20 - block)) > 100)
+
+    renderSeconds(module, 0.6)  // past the note off
+    #expect(module.voices.first?.opl?.isKeyOn != true)
+}
+
+@Test func sampleVoicesHaveNoChipRegisters() throws {
+    let module = try Module(data: Fixtures.modData)
+    renderSeconds(module, 0.05)
+    #expect(module.voices.allSatisfy { $0.opl == nil })
+}

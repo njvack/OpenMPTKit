@@ -86,6 +86,8 @@ Upstream files change only slightly: declarations in `libopenmpt_impl.hpp`, four
 
 `patches/01-pluginmanager-dmo-guard.patch` is unrelated plumbing: it guards the DirectX Media Object plugin table so it doesn't reference factories that aren't built on Apple platforms.
 
+`patches/07-opl-registers.patch` adds one more thing to each voice: the registers of the OPL3 chip that libopenmpt emulates for AdLib instruments. The emulator only accepts writes, so class `OPL` keeps the last value written to each register. Nothing else has real registers to show: samples are mixed in software, whatever machine the format came from.
+
 ### Thread safety and timing
 
 Like every libopenmpt call, the voice-state functions must not run concurrently with rendering on the same module. `Player` calls them on the render thread, between render calls, and hands the copies to other threads.

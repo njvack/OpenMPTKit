@@ -96,6 +96,8 @@ public:
 	bool IsActive(CHANNELINDEX c) const { return GetVoice(c) != OPL_CHANNEL_INVALID; }
 	void MoveChannel(CHANNELINDEX from, CHANNELINDEX to);
 	void Reset();
+	// OpenMPTKit: last values written for the voice playing channel c (see libopenmpt_voice_state.cpp)
+	bool GetVoiceRegisters(CHANNELINDEX c, uint8 &voice, std::array<Value, 13> &values) const;
 
 	// A list of all registers for channels and operators if oplCh == 0xFF, otherwise all registers for the given channel and its operators
 	static std::vector<Register> AllVoiceRegisters(uint8 oplCh = 0xFF);
@@ -128,6 +130,7 @@ protected:
 	std::array<CHANNELINDEX, OPL_CHANNELS> m_OPLtoChan;
 	std::array<uint8, MAX_CHANNELS> m_ChanToOPL;
 	std::array<OPLPatch, OPL_CHANNELS> m_Patches;
+	std::array<Value, 0x200> m_registers{};  // OpenMPTKit: the chip can't be read back
 
 	bool m_isActive = false;
 };
