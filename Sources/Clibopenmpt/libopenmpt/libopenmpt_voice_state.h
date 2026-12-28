@@ -72,6 +72,8 @@ typedef struct openmpt_voice_state {
 	float right_gain;
 	float vu_left;           /* same as openmpt_module_get_current_channel_vu_left */
 	float vu_right;
+	int32_t opl_voice;       /* OPL3 voice, 0..17; -1 = none */
+	uint8_t opl_registers[13]; /* last writes for that voice: 0x20, 0x40, 0x60, 0x80 and 0xE0, each modulator then carrier; then 0xA0, 0xB0, 0xC0 */
 } openmpt_voice_state;
 
 typedef struct openmpt_tick_state {

@@ -16,8 +16,32 @@
 #include "libopenmpt_impl.hpp"
 
 #include "soundlib/Sndfile.h"
+#include "soundlib/OPL.h"
 
 #include <algorithm>
+#include <array>
+
+OPENMPT_NAMESPACE_BEGIN
+
+bool OPL::GetVoiceRegisters( CHANNELINDEX c, uint8 & voice, std::array<Value, 13> & values ) const {
+	voice = GetVoice( c );
+	if ( voice == OPL_CHANNEL_INVALID ) {
+		return false;
+	}
+	std::size_t i = 0;
+	const Register modulator = OperatorToRegister( voice );
+	for ( const Register base : { AM_VIB, KSL_LEVEL, ATTACK_DECAY, SUSTAIN_RELEASE, WAVE_SELECT } ) {
+		values[ i++ ] = m_registers[ base + modulator ];
+		values[ i++ ] = m_registers[ base + modulator + 3 ];
+	}
+	const Register channel = ChannelToRegister( voice );
+	for ( const Register base : { FNUM_LOW, KEYON_BLOCK, FEEDBACK_CONNECTION } ) {
+		values[ i++ ] = m_registers[ base + channel ];
+	}
+	return true;
+}
+
+OPENMPT_NAMESPACE_END
 
 namespace openmpt {
 
@@ -116,6 +140,14 @@ static void fill_voice_state( const OpenMPT::CSoundFile & sndFile, OpenMPT::CHAN
 	out.right_gain = static_cast<float>( chn.rightVol ) * ( 1.0f / 4096.0f );
 	out.vu_left = chn.nLeftVU * ( 1.0f / 128.0f );
 	out.vu_right = chn.nRightVU * ( 1.0f / 128.0f );
+
+	out.opl_voice = -1;
+	uint8 oplVoice = 0;
+	std::array<OPL::Value, 13> oplRegisters{};
+	if ( opl && sndFile.m_opl && sndFile.m_opl->GetVoiceRegisters( slot, oplVoice, oplRegisters ) ) {
+		out.opl_voice = oplVoice;
+		std::copy( oplRegisters.begin(), oplRegisters.end(), out.opl_registers );
+	}
 }
 
 std::int32_t module_impl::get_voice_states( openmpt_voice_state * states, std::int32_t capacity ) const {

@@ -320,6 +320,7 @@ void OPL::Reset()
 
 void OPL::Port(CHANNELINDEX c, OPL::Register reg, OPL::Value value)
 {
+	m_registers[reg & 0x1FF] = value;
 	if(!m_logger)
 		m_opl->Port(reg, value);
 	else

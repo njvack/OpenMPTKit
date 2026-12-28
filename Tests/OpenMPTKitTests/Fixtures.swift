@@ -177,3 +177,43 @@ extension Fixtures {
         return d
     }
 }
+
+extension Fixtures {
+    /// Operator settings of the instrument in `adlibS3MData`: modulator and
+    /// carrier for 0x20, 0x40, 0x60, 0x80 and 0xE0, then 0xC0.
+    static let adlibPatch: [UInt8] = [0x21, 0x32, 0x1B, 0x00, 0xF4, 0xF5, 0x73, 0x84, 0x01, 0x02, 0x06]
+
+    /// A one-channel S3M that plays an AdLib instrument from row 0 and
+    /// releases it at row 4.
+    static let adlibS3MData: Data = {
+        var d = [UInt8](repeating: 0, count: 0x70)
+        d.replaceSubrange(0x1C..<0x1E, with: [0x1A, 16])
+        d[0x20] = 2  // orders
+        d[0x22] = 1  // instruments
+        d[0x24] = 1  // patterns
+        d.replaceSubrange(0x28..<0x2C, with: [0x20, 0x13, 2, 0])  // Scream Tracker 3.20, unsigned samples
+        d.replaceSubrange(0x2C..<0x30, with: Array("SCRM".utf8))
+        d.replaceSubrange(0x30..<0x34, with: [64, 6, 125, 0xB0])  // global volume, speed, tempo, stereo
+        d.replaceSubrange(0x40..<0x60, with: [16] + [UInt8](repeating: 0xFF, count: 31))  // channel 1 is AdLib melody 1
+        d.replaceSubrange(0x60..<0x62, with: [0, 0xFF])
+        d.replaceSubrange(0x62..<0x66, with: [0x07, 0, 0x0C, 0])  // instrument at 0x70, pattern at 0xC0
+
+        var instrument = [UInt8](repeating: 0, count: 0x50)
+        instrument[0] = 2  // AdLib melody
+        instrument.replaceSubrange(0x10..<0x1B, with: adlibPatch)
+        instrument[0x1C] = 64  // volume
+        instrument.replaceSubrange(0x20..<0x22, with: [0xAB, 0x20])  // 8363 Hz
+        instrument.replaceSubrange(0x4C..<0x50, with: Array("SCRI".utf8))
+        d += instrument
+
+        var rows: [UInt8] = []
+        for row in 0..<64 {
+            if row == 0 { rows += [0x20, 0x40, 1] }  // C-4, instrument 1
+            if row == 4 { rows += [0x20, 0xFE, 0] }  // note off
+            rows.append(0)
+        }
+        d += [UInt8((rows.count + 2) & 0xFF), 0] + rows
+        d += [UInt8](repeating: 0, count: 16)
+        return Data(d)
+    }()
+}

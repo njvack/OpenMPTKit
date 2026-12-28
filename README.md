@@ -62,6 +62,7 @@ directory and a handful of unrelated tool files are excluded via
 - `patches/04-sample-data.patch` — adds `libopenmpt_sample_data.h`: a sample's length, loop points and rate, and its waveform as floats.
 - `patches/05-channel-mute.patch` — adds `libopenmpt_channel_mute.h`: `openmpt_module_set_channel_mute()` silences a channel in the mixer without skipping its effects. Changes one upstream line, in `CSoundFile::PatternLoop`.
 - `patches/06-format-traits.patch` — adds `libopenmpt_format_traits.h`: the internal module type, which decides how effect parameters are read.
+- `patches/07-opl-registers.patch` — adds the emulated OPL3 chip's registers to each AdLib voice's state. Class `OPL` (`soundlib/OPL.h`) remembers what it writes, because the chip can't be read back.
 
 ## Building
 
@@ -146,7 +147,8 @@ flags (loop, ping-pong, sustain, backwards, OPL, key-off, ...). `period` is
 the raw tracker period; read it via `ModuleInfo.pitchMode` (`.amigaPeriods`
 for MOD/S3M-style files, `.linearPeriods`, `.frequencies`). For an
 Amiga-style view, `3_546_895 / frequency` gives the PAL Paula period for any
-format.
+format. For AdLib instruments, `opl` holds the registers of the emulated OPL3
+chip.
 
 Capture costs one small copy per tick. Limit or disable it with
 `Player(url:backgroundVoices:)` (`nil` turns it off).

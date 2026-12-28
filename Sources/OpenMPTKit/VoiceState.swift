@@ -93,6 +93,8 @@ public struct VoiceState: Sendable, Hashable {
     public var leftGain: Float
     public var rightGain: Float
     public var vu: ChannelVU
+    /// The sound chip's registers, if this is an AdLib/OPL voice.
+    public var opl: OPLRegisters?
 
     public var isActive: Bool { flags.contains(.active) }
 
@@ -123,5 +125,6 @@ public struct VoiceState: Sendable, Hashable {
         leftGain = c.left_gain
         rightGain = c.right_gain
         vu = ChannelVU(left: c.vu_left, right: c.vu_right)
+        opl = OPLRegisters(c)
     }
 }

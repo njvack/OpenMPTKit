@@ -16,6 +16,7 @@ Sources/OpenMPTKit/     Swift API
   Looper.swift          Render-thread side of Looping: counts loops, applies the fade
   PlaybackState.swift   PlaybackState, PlaybackEvent, ChannelVU
   VoiceState.swift      Per-voice mixer state (from the patch), PitchMode
+  OPLRegisters.swift    Emulated AdLib chip's registers for a voice (from the patch)
   ModuleInfo.swift      Sendable read-only metadata and pattern data
   SampleData.swift      A sample's waveform and loop points (from the patch)
   PatternCell.swift     One decoded pattern cell
