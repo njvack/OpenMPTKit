@@ -24,14 +24,17 @@ extern "C" {
 /* One played row. */
 typedef struct openmpt_timeline_row {
 	int32_t order;
+	int32_t pattern; /* at that order, in the sub-song's own order list */
 	int32_t row;
 	double seconds; /* start time of the row from the start of the sub-song */
 } openmpt_timeline_row;
 
 /* Every row of a sub-song in play order, following pattern breaks, position
  * jumps and pattern loops (a looped row appears once per pass). The song ends
- * when playback would reach a row it has already played; restart_order and
- * restart_row are that row (the loop point), or -1 if there is none. */
+ * when playback would reach a row that it, or an earlier sub-song of the same
+ * order list, has already played; restart_order and restart_row are that row,
+ * or -1 if there is none. If it is one of this sub-song's rows, it is the loop
+ * point. */
 typedef struct openmpt_timeline {
 	openmpt_timeline_row * rows; /* allocated by libopenmpt; release with openmpt_timeline_free */
 	int32_t count;

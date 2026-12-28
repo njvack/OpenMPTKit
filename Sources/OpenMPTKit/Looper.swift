@@ -9,6 +9,9 @@ struct Looper {
     /// `nil` if the song has no loop we can measure. It still repeats and
     /// fades, but seeking can't go past the first time through.
     var section: LoopSection?
+    /// When the song ends, if it can only play once (see
+    /// `SongTimeline.onlyEnd`).
+    var onlyEnd: Double?
     /// What to add to libopenmpt's position to get the time since the start
     /// of the song. libopenmpt keeps counting up when a song loops, so this
     /// only makes up for repeats that a seek skipped.
@@ -22,9 +25,12 @@ struct Looper {
     private var armedCount: Int32 = 0
     /// How far through the fade we are, 0...1, or `nil` when not fading.
     private var fadeProgress: Double?
+    /// Whether a seek went past the end of a song that only plays once.
+    private var isPastEnd = false
 
-    init(section: LoopSection?, sampleRate: Int) {
+    init(section: LoopSection?, onlyEnd: Double? = nil, sampleRate: Int) {
         self.section = section
+        self.onlyEnd = onlyEnd
         self.sampleRate = sampleRate
     }
 
@@ -32,6 +38,8 @@ struct Looper {
     /// after changing `looping`.
     mutating func arm(_ module: Module) {
         switch looping {
+        case _ where onlyEnd != nil:
+            armedCount = 0
         case .repeats(let count, let fadeOut) where fadeOut <= 0:
             armedCount = Int32(clamping: max(0, count - loops))
         case .forever, .repeats:
@@ -47,6 +55,7 @@ struct Looper {
     mutating func restart(_ module: Module) {
         loops = 0
         positionOffset = 0
+        isPastEnd = false
         setFadeProgress(nil)
         arm(module)
     }
@@ -55,7 +64,15 @@ struct Looper {
     mutating func seek(_ module: Module, toSeconds seconds: Double) {
         guard let section else {
             module.seek(toSeconds: seconds)
+            let isPastEnd = onlyEnd.map { module.positionSeconds >= $0 - 1e-6 } ?? false
+            if onlyEnd != nil, !isPastEnd {
+                // After seeking to a time, libopenmpt no longer knows which
+                // rows belong to earlier subsongs, and would play on into
+                // them. Seeking to a row works that out again.
+                module.seek(order: module.currentOrder, row: module.currentRow)
+            }
             restart(module)
+            self.isPastEnd = isPastEnd
             return
         }
         loops = section.loops(atSeconds: seconds)
@@ -89,9 +106,10 @@ struct Looper {
 
     // MARK: - Fading
 
-    var isFadeComplete: Bool { fadeProgress.map { $0 >= 1 } ?? false }
+    /// Whether the song is over before libopenmpt says so.
+    var isFinished: Bool { isPastEnd || fadeProgress.map { $0 >= 1 } ?? false }
 
-    /// The most frames to render before checking `isFadeComplete`.
+    /// The most frames to render before checking `isFinished`.
     var framesUntilSilent: Int {
         guard let fadeProgress else {
             return .max

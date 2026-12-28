@@ -10,6 +10,10 @@
 /// that repeats when the song loops, and `rows[..<loopStartIndex]` is the
 /// intro. Most songs that simply end restart from the top, so
 /// `loopStartIndex` is often 0.
+///
+/// A further subsong also ends where it would run into a row of an earlier
+/// one, which is how a jingle at the end of the order list stops. It has no
+/// loop point then, and plays once however ``Looping`` is set.
 public struct SongTimeline: Sendable, Hashable {
     /// One played row.
     public struct Row: Sendable, Hashable {
@@ -33,7 +37,8 @@ public struct SongTimeline: Sendable, Hashable {
 
     public let rows: [Row]
     /// Index into `rows` where playback continues when the song loops, or
-    /// `nil` if the loop point isn't one of `rows` (e.g. an empty song).
+    /// `nil` if the song has no loop point of its own (e.g. a subsong that
+    /// ends by running into another).
     public let loopStartIndex: Int?
     /// Length of one pass through the song, in seconds. Infinite if the
     /// pattern data was too complex for libopenmpt to evaluate, in which
@@ -56,12 +61,16 @@ public struct SongTimeline: Sendable, Hashable {
     // MARK: - Looping
 
     /// Length of the song played with `looping`, including the repeats and
-    /// the fade. `nil` if it never ends or its length can't be worked out.
+    /// the fade. `nil` if it never ends or its length can't be worked out. A
+    /// song with no loop point plays once whatever `looping` says.
     ///
     /// Assumes every time around the loop takes as long as the first, which
     /// is off for songs whose tempo at the end differs from the tempo they
     /// first reached the loop point with.
     public func durationSeconds(looping: Looping) -> Double? {
+        if let onlyEnd {
+            return onlyEnd
+        }
         guard case .repeats(let count, let fadeOut) = looping, durationSeconds.isFinite else {
             return nil
         }
@@ -78,6 +87,12 @@ public struct SongTimeline: Sendable, Hashable {
             return seconds
         }
         return seconds - Double(loop.loops(atSeconds: seconds)) * loop.length
+    }
+
+    /// When the song ends, if it can only play once because it runs into
+    /// another subsong. `nil` if it can loop, or if that isn't known.
+    var onlyEnd: Double? {
+        !rows.isEmpty && loopStartIndex == nil && durationSeconds.isFinite ? durationSeconds : nil
     }
 
     var loopSection: LoopSection? {

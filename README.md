@@ -171,6 +171,8 @@ if let timeline = info.timeline() {
 
 `positionSeconds` counts from the start of the song and keeps going up when it loops; `player.seek(toSeconds:)` takes the same times, including ones in a repeat or the fade. `timeline.secondsInFirstPass(at:)` folds a time back into one trip through the song.
 
+Some files hold several pieces of music. `info.numSubsongs` counts them, `info.timeline(subsong: 1)` measures one, and `player.selectSubsong(1)` goes to its start; the first is the default. A subsong that ends by running into another has no `loopStartIndex` and plays once, whatever `setLooping(_:)` says.
+
 Pattern cells come decoded, so an app can show what an effect does without knowing each format's codes:
 
 ```swift

@@ -59,6 +59,7 @@ public enum PlaybackEvent: Sendable, Hashable {
     case seeked(order: Int, row: Int, seconds: Double)
     /// A new row started (including a row repeated by a pattern loop).
     case row(order: Int, pattern: Int, row: Int)
+    /// `selectSubsong(_:)` took effect; playback is at the subsong's start.
     case subsongChanged(Int)
     /// The song finished playing.
     case ended

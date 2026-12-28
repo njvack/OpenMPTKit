@@ -108,7 +108,7 @@ struct FixedQueue<Element>: ~Copyable, @unchecked Sendable {
 enum Command: Sendable {
     case seekSeconds(Double)
     case seekOrderRow(order: Int, row: Int)
-    case selectSubsong(Int, loop: LoopSection?)
+    case selectSubsong(Int, loop: LoopSection?, onlyEnd: Double?)
     case looping(Looping)
     case renderParameter(Module.RenderParameter)
     case control(Module.Control)
@@ -565,13 +565,12 @@ final class RealtimeCore {
     private var started = false
     private var lastOrder: Int32 = -1
     private var lastRow: Int32 = -1
-    private var lastSubsong: Int32 = .min
     private var looper: Looper
     private var mutedChannels = ChannelMask()
     /// Events dropped because both event queues were full (should stay 0).
     private(set) var droppedEvents = 0
 
-    init(renderer: Renderer, shared: PlayerShared, loop: LoopSection? = nil, stagingCapacity: Int? = nil) {
+    init(renderer: Renderer, shared: PlayerShared, loop: LoopSection? = nil, onlyEnd: Double? = nil, stagingCapacity: Int? = nil) {
         self.renderer = renderer
         self.shared = shared
         staging = SnapshotRing(
@@ -582,8 +581,7 @@ final class RealtimeCore {
         // Two maximal callbacks, so one missed try-lock loses nothing.
         stagedOutput = OutputHistory(capacity: 2 * PlayerShared.maxCallbackFrames, sampleRate: renderer.sampleRate)
         pending = .allocate(capacity: PlayerShared.commandCapacity)
-        lastSubsong = Int32(renderer.module.selectedSubsong)
-        looper = Looper(section: loop, sampleRate: renderer.sampleRate)
+        looper = Looper(section: loop, onlyEnd: onlyEnd, sampleRate: renderer.sampleRate)
         looper.arm(renderer.module)
         // Publish an initial snapshot (stamp 0) so readers always see a state.
         snapshot(stamp: 0, frames: 0)
@@ -610,7 +608,7 @@ final class RealtimeCore {
 
         var done = 0
         while done < frames {
-            if !paused, !ended, looper.isFadeComplete {
+            if !paused, !ended, looper.isFinished {
                 ended = true
                 snapshot(stamp: stamp(done), frames: 0)
                 emit(RawEvent(stamp: stamp(done), kind: .ended))
@@ -655,16 +653,12 @@ final class RealtimeCore {
         snapshot(stamp: stamp, frames: max(0, t.framesPerTick - 1))
 
         let m = renderer.module
-        let order = Int32(m.currentOrder), row = Int32(m.currentRow), subsong = Int32(m.selectedSubsong)
+        let order = Int32(m.currentOrder), row = Int32(m.currentRow)
         if t.tick == 0 || order != lastOrder || row != lastRow {
             emit(RawEvent(stamp: stamp, kind: .row, a: order, b: Int32(m.currentPattern), c: row))
         }
-        if subsong != lastSubsong {
-            emit(RawEvent(stamp: stamp, kind: .subsong, a: subsong))
-        }
         lastOrder = order
         lastRow = row
-        lastSubsong = subsong
     }
 
     private func applyCommands(at stamp: UInt64) {
@@ -686,11 +680,15 @@ final class RealtimeCore {
                 looper.restart(renderer.module)
                 didSeek(at: stamp)
                 changed = true
-            case .selectSubsong(let s, let loop):
+            case .selectSubsong(let s, let loop, let onlyEnd):
                 renderer.selectSubsong(s)
                 looper.section = loop
+                looper.onlyEnd = onlyEnd
                 looper.restart(renderer.module)
                 ended = false
+                lastOrder = -1
+                lastRow = -1
+                emit(RawEvent(stamp: stamp, kind: .subsong, a: Int32(renderer.module.selectedSubsong)))
                 changed = true
             case .looping(let l):
                 looper.looping = l

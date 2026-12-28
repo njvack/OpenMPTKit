@@ -58,7 +58,10 @@ public final class Player: Sendable {
         } ?? 0
         let shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: voicesPerSlot, sampleRate: sampleRate)
         self.shared = shared
-        core = CoreBox(RealtimeCore(renderer: renderer, shared: shared, loop: info.timeline()?.loopSection))
+        let timeline = info.timeline()
+        core = CoreBox(RealtimeCore(
+            renderer: renderer, shared: shared, loop: timeline?.loopSection, onlyEnd: timeline?.onlyEnd
+        ))
         pump = Task.detached(priority: .userInitiated) { [shared] in
             await shared.runEventPump(now: HostClock.now)
         }
@@ -145,13 +148,16 @@ public final class Player: Sendable {
     /// Seek to a position in the first time through the song. The song then
     /// has all of its repeats ahead of it.
     public func seek(order: Int, row: Int = 0) { shared.send(.seekOrderRow(order: order, row: row)) }
+    /// Go to the start of a subsong. From then on, times count from there.
+    /// Doesn't resume a paused player, but `.subsongChanged` arrives either way.
+    ///
     /// `-1` plays all subsongs consecutively, which needs looping to be
     /// `.once` to get past the first. Works out where the subsong
     /// loops on the calling thread, which takes a few milliseconds.
     public func selectSubsong(_ subsong: Int) {
         let isSingle = (0..<info.numSubsongs).contains(subsong)
-        let loop = isSingle ? info.timeline(subsong: subsong)?.loopSection : nil
-        shared.send(.selectSubsong(subsong, loop: loop))
+        let timeline = isSingle ? info.timeline(subsong: subsong) : nil
+        shared.send(.selectSubsong(subsong, loop: timeline?.loopSection, onlyEnd: timeline?.onlyEnd))
     }
     /// What to do at the song's loop point. The default is `.once`. Can be
     /// changed while playing: a song that has already repeated more often

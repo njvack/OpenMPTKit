@@ -106,7 +106,18 @@ A song (or subsong) has exactly one loop. Position jumps are unconditional, so p
 
 `Looping` says how often to go around and whether to fade. libopenmpt does the repeating through its repeat count, and `Looper` watches that count on the render thread to know when the last repeat is over. The fade is ours: a gain ramp over the next trip around, so the music carries on underneath it. libopenmpt's own `play.at_end` fade starts after the song has stopped.
 
-Every song has a loop point, because trackers start over at the end of the order list. `SongTimeline.isWrittenToLoop` separates songs that jump back on purpose, or restart after an intro, from ones that just run out, so an app can play the second kind once. It's a guess at the composer's intent: a song with no jump may still have been meant to go around.
+Every main song has a loop point, because trackers start over at the end of the order list. `SongTimeline.isWrittenToLoop` separates songs that jump back on purpose, or restart after an intro, from ones that just run out, so an app can play the second kind once. It's a guess at the composer's intent: a song with no jump may still have been meant to go around.
+
+## Subsongs
+
+libopenmpt finds subsongs by playing an order list from the top and, when the song goes around, starting again at the first pattern nothing has played yet. So each row belongs to one subsong, and a subsong ends either by going around within its own rows or by running into an earlier one's. A jingle at the end of the order list does the second: the list starts over at order 0, which is the main song.
+
+A subsong like that has nowhere of its own to loop to. libopenmpt with a repeat count would play on into the main song, so `SongTimeline.loopStartIndex` is `nil`, and `Looper` lets it play only once whatever the `Looping` is. Two details follow from this:
+
+- `openmpt_module_get_timeline()` runs the same pass that lists the subsongs and keeps the rows of one. A pass starting at the subsong would carry on through the main song.
+- After a seek to a time, libopenmpt has forgotten which rows belong to earlier subsongs. For a subsong that plays once, `Looper` follows up with a seek to the row it landed on, which works that out again.
+
+MPTM files can hold several order lists, each with its own subsongs, so the timeline takes patterns from the subsong's list. `ModuleInfo.orders` is the first list.
 
 ## Muting channels
 
