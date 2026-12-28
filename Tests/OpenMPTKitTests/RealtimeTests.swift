@@ -208,12 +208,13 @@ private let tickFrames = 960  // MOD default: speed 6, tempo 125 → 20 ms per t
 
     // Clock at render time 50 ms + 100 ms latency: only row 0 is audible.
     clock.now = t0 + ms(150)
-    try await Task.sleep(for: .milliseconds(50))
+    try await received.wait(forCount: 2)
+    try await Task.sleep(for: .milliseconds(50))  // time for row 1 to arrive too early
     #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0)])
 
     // Row 1 (rendered at 120 ms) becomes audible at 220 ms.
     clock.now = t0 + ms(230)
-    try await Task.sleep(for: .milliseconds(50))
+    try await received.wait(forCount: 3)
     #expect(received.all == [.started, .row(order: 0, pattern: 0, row: 0), .row(order: 0, pattern: 0, row: 1)])
 }
 
@@ -278,6 +279,15 @@ private final class Received: Sendable {
     private let events = Mutex<[PlaybackEvent]>([])
     func append(_ e: PlaybackEvent) { events.withLock { $0.append(e) } }
     var all: [PlaybackEvent] { events.withLock { $0 } }
+
+    /// Returns once `count` events have arrived. Gives up after 10 seconds,
+    /// so a missing event fails the test rather than hanging it.
+    func wait(forCount count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while all.count < count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
 }
 
 @Test func mutedChannelsReplaceTheLastSet() throws {
