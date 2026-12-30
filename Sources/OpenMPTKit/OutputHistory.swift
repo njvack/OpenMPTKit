@@ -23,7 +23,7 @@ struct OutputHistory: ~Copyable, @unchecked Sendable {
     /// Number of valid frames (≤ capacity).
     private(set) var count = 0
     /// The frame after the newest one. Frame `f` is stored at `f % capacity`.
-    private var end: Int64 = 0
+    private(set) var end: Int64 = 0
 
     init(capacity: Int) {
         precondition(capacity > 0)
