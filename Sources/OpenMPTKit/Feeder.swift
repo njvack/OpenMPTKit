@@ -186,8 +186,10 @@ private extension Feeder {
             return false
         }
         // If we fell behind, what we would have played is too late.
-        end = max(end, now)
+        // The clock keeps going, so look at it once.
+        let now = now
         queued = max(queued, now)
+        end = max(end, queued)
         guard queued - now < frames(Self.maxSeconds) else {
             return isPlaying ? await sink.wait(for: .milliseconds(250)) : false
         }
