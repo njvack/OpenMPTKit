@@ -17,9 +17,9 @@ private func timeline(_ data: Data) throws -> SongTimeline {
     try #require(try Module(data: data).timeline())
 }
 
-/// Drives the render-thread core without an audio device.
+/// Drives the render core without an audio device.
 private final class Harness {
-    let core: RealtimeCore
+    let core: RenderCore
     let shared: PlayerShared
     private(set) var framesRendered = 0
     private(set) var left = [Float](repeating: 0, count: 1000)
@@ -29,18 +29,20 @@ private final class Harness {
         let module = try Module(data: data)
         let loop = module.timeline()?.loopSection
         let renderer = Renderer(module: module, sampleRate: sampleRate)
-        shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: 0, sampleRate: sampleRate, initialCapacity: 4096)
-        core = RealtimeCore(renderer: renderer, shared: shared, loop: loop)
+        shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: 0, sampleRate: sampleRate)
+        core = RenderCore(renderer: renderer, shared: shared, loop: loop)
         shared.send(.looping(looping))
     }
 
     func callback() {
-        let time = hostTime
+        for command in shared.takeCommands() {
+            core.apply(command, at: frame)
+        }
+        let frame = frame
         left.withUnsafeMutableBufferPointer { l in
             right.withUnsafeMutableBufferPointer { r in
                 core.render(
-                    left: l.baseAddress!, right: r.baseAddress!, frames: l.count,
-                    hostTime: time, ticksPerFrame: HostClock.ticksPerSecond / Double(sampleRate)
+                    left: l.baseAddress!, right: r.baseAddress!, frames: l.count, at: frame
                 )
             }
         }
@@ -71,9 +73,9 @@ private final class Harness {
         return nil
     }
 
-    var state: PlaybackState { shared.state(atHostTime: hostTime) }
+    var state: PlaybackState { shared.state(at: frame) }
 
-    private var hostTime: UInt64 { HostClock.ticks(seconds: 1 + Double(framesRendered) / Double(sampleRate)) }
+    private var frame: Int64 { Int64(framesRendered) }
 }
 
 /// One callback, plus the short tail libopenmpt adds when it stops a song.

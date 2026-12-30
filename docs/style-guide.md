@@ -72,15 +72,13 @@ There are exactly three kinds of code:
 
 - **Single-owner** (`Module`, `Renderer`): not `Sendable`, no locks; the compiler enforces ownership.
 - **Shared, read-mostly** (`ModuleInfo`): a private module instance behind a `Mutex`. Short critical sections, no callbacks while holding it.
-- **Real-time** (`Player`, `Realtime.swift`): the render callback doesn't block, allocate, take a contended lock, log, or run consumer code. Commands go in through a queue drained with a try-lock; state comes out as per-tick snapshots; events leave through an `AsyncStream`.
+- **Playback** (`Player`, `AudioOutput`): the output's task owns the renderer and works ahead, so it can lock and allocate. Commands go in through a queue; state comes out as per-tick snapshots; events leave through an `AsyncStream`.
 
 Rules that follow:
 
-- Locks, atomics and `@unchecked Sendable` appear only in the real-time path and `ModuleInfo`.
-- Preallocate in `init`. If something might need to grow on the render thread, redesign it.
-- No actors, tasks or dispatch queues in the library. The host app decides where its code runs.
+- Locks, atomics and `@unchecked Sendable` appear only in the playback path and `ModuleInfo`.
+- The library runs two tasks of its own, the output's and each player's event pump. Apart from those, the host app decides where its code runs.
 - No delegates or callbacks into consumer code; consumers pull state or read a stream.
-- If a feature can't fit these rules without blocking the render thread, rethink the feature.
 
 ## Swift
 

@@ -90,9 +90,20 @@ Upstream files change only slightly: declarations in `libopenmpt_impl.hpp`, four
 
 ### Thread safety and timing
 
-Like every libopenmpt call, the voice-state functions must not run concurrently with rendering on the same module. `Player` calls them on the render thread, between render calls, and hands the copies to other threads.
+Like every libopenmpt call, the voice-state functions must not run concurrently with rendering on the same module. `RenderCore` calls them on the output's task, between render calls, and hands the copies to other threads.
 
-libopenmpt never mixes across a tick boundary within one render chunk. `Player` uses `get_tick_state` to split each render callback at tick boundaries (the audio is bit-identical; a test checks this) and stores one snapshot per tick. State then describes what was rendered, not what is audible, so `Player.state` picks the snapshot that matches the current host time minus output latency and extrapolates positions within the tick.
+libopenmpt never mixes across a tick boundary within one render chunk. `RenderCore` uses `get_tick_state` to split each chunk at tick boundaries (the audio is bit-identical; a test checks this) and stores one snapshot per tick. State then describes what was rendered, not what is audible, so `Player.state` picks the snapshot for the frame being heard and extrapolates positions within the tick.
+
+## Rendering ahead
+
+Audio goes to the system through `AVSampleBufferAudioRenderer`, not `AVAudioEngine`. With an engine, everything it has already sent to an AirPlay speaker is out of reach, so pausing and seeking take about 2 seconds to be heard. The buffered player owns that queue and can stop it or throw it away. All playback goes this way, so there is one path to get right.
+
+- `AudioOutput` runs one task, which owns a `Feeder`. It queues audio in 50 ms chunks for as long as the system's player says it's ready for more, so the system decides how far ahead we are. We stop at 30 seconds, because AirPlay may ask for minutes and everything queued has to be remembered. A command cuts the wait short (`Interrupter`). The system's audio thread never calls our code.
+- Snapshots and the recent output are kept from what is heard now to the end of the queue. Their buffers start small and double when they fill up.
+- Everything is stamped with the frame at which it will be heard, on the output's timeline. That timeline only goes forward, also across seeks and songs. The current frame comes from the system player's clock, which stands still while paused. There is no latency to look up or compensate for.
+- A seek drops the queue and renders from the new position at the frame being heard now.
+- A change to the sound affects audio that is already queued. The feeder finds the first row at least 0.1 seconds away, takes back everything from there, seeks the module to that row and renders again. libopenmpt syncs playing samples when it seeks, so held notes carry on: in the test, the difference is under -20 dB, and new notes usually start at the join. If the system refuses to take back part of its queue, the feeder drops all of it and queues the part before the join again from `OutputHistory`.
+- When the system loses queued audio, as when the output device changes, the feeder queues it again from `OutputHistory`.
 
 ## The song-timeline patch
 
@@ -106,7 +117,7 @@ The rows match what rendering plays: a test renders libopenmpt's test modules ti
 
 A song (or subsong) has exactly one loop. Position jumps are unconditional, so playback always ends up going around a single stretch of rows, possibly after an intro. Pattern loops (`E6x`, `SBx`) are finite and already part of the played rows. Rows the jumps never reach aren't later parts of the song: libopenmpt lists them as further subsongs.
 
-`Looping` says how often to go around and whether to fade. libopenmpt does the repeating through its repeat count, and `Looper` watches that count on the render thread to know when the last repeat is over. The fade is ours: a gain ramp over the next trip around, so the music carries on underneath it. libopenmpt's own `play.at_end` fade starts after the song has stopped.
+`Looping` says how often to go around and whether to fade. libopenmpt does the repeating through its repeat count, and `Looper` watches that count while rendering to know when the last repeat is over. The fade is ours: a gain ramp over the next trip around, so the music carries on underneath it. libopenmpt's own `play.at_end` fade starts after the song has stopped.
 
 Every main song has a loop point, because trackers start over at the end of the order list. `SongTimeline.isWrittenToLoop` separates songs that jump back on purpose, or restart after an intro, from ones that just run out, so an app can play the second kind once. It's a guess at the composer's intent: a song with no jump may still have been meant to go around.
 
@@ -131,7 +142,7 @@ MPTM files can hold several order lists, each with its own subsongs, so the time
 
 ## Recent output
 
-A scope needs the audio that is audible now, not what was rendered last. `Player.recentOutput(frames:)` gets it from `OutputHistory`, a ring buffer that remembers when its newest frame reaches the output. The render thread appends to a private one after each callback and moves it into the shared one with a try-lock, as it does with snapshots. A tap on the app's `AVAudioEngine` would need no code here, but it delivers large chunks that aren't aligned with `Player.state`.
+A scope needs the audio that is audible now, not what was rendered last. `Player.recentOutput(frames:)` gets it from `OutputHistory`, a ring buffer that remembers when its newest frame reaches the output. The feeder also queues from it when the system loses audio.
 
 If the host clock jumps by more than 0.1 s between callbacks, the engine was stopped in between. The older audio is dropped, so a scope starts from silence rather than from the end of what played before.
 

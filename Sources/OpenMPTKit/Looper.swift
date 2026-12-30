@@ -1,4 +1,4 @@
-/// Carries out a ``Looping`` on the render thread: counts the times the song
+/// Carries out a ``Looping`` while rendering: counts the times the song
 /// loops, and fades it out after the last repeat.
 ///
 /// libopenmpt does the looping itself. Its repeat count goes down each time,
@@ -88,6 +88,23 @@ struct Looper {
             let fadeStart = section.end + Double(max(0, count)) * section.length
             setFadeProgress((seconds - fadeStart) / fadeSeconds)
         }
+    }
+
+    /// Goes back to a row that was rendered before, in whichever time through
+    /// the song that was.
+    mutating func seek(_ module: Module, to row: RowStart) {
+        if section == nil {
+            restart(module)
+        } else {
+            seek(module, toSeconds: row.positionSeconds)
+            // libopenmpt goes to the next row after a time, so aim just
+            // before. Going by time tells apart the rows of a pattern loop.
+            module.seek(toSeconds: row.positionSeconds - positionOffset - 0.001)
+            if module.currentOrder == row.order, module.currentRow == row.row {
+                return
+            }
+        }
+        module.seek(order: row.order, row: row.row)
     }
 
     /// Call after rendering the first frame of a tick, which is when

@@ -10,10 +10,14 @@ Targets macOS 27+ / iOS 27+, Swift 6 language mode with strict concurrency. Warn
 Sources/Clibopenmpt/    Vendored libopenmpt source. Don't edit by hand (see below).
   swift/                Ours: module.modulemap for Swift
 Sources/OpenMPTKit/     Swift API
-  Player.swift          Sendable real-time player (AVAudioSourceNode)
-  Realtime.swift        Render-thread core: command queue, per-tick snapshots, events
+  Player.swift          Sendable player: control, state and events
+  AudioOutput.swift     Plays a Player: the task that keeps the system's queue filled
+  Feeder.swift          What that task does: render ahead, carry out commands
+  SampleBufferSink.swift  The system's queue (AVSampleBufferAudioRenderer)
+  Interrupter.swift     Cuts that task's waiting short when there's a command
+  RenderCore.swift      Renders and records: per-tick snapshots, events
   Looping.swift         What to do at the loop point: repeats and fade
-  Looper.swift          Render-thread side of Looping: counts loops, applies the fade
+  Looper.swift          Rendering side of Looping: counts loops, applies the fade
   PlaybackState.swift   PlaybackState, PlaybackEvent, ChannelVU
   VoiceState.swift      Per-voice mixer state (from the patch), PitchMode
   OPLRegisters.swift    Emulated AdLib chip's registers for a voice (from the patch)
@@ -22,7 +26,7 @@ Sources/OpenMPTKit/     Swift API
   PatternCell.swift     One decoded pattern cell
   Effect.swift          What pattern effects do, independent of format
   EffectDecoder.swift   libopenmpt's commands and parameters to Effect, per format
-  OutputHistory.swift   Recent output for scopes: the buffer the render thread fills
+  OutputHistory.swift   Recent output for scopes: what was rendered, by frame
   LibOpenMPT.swift      Version, credits and license of the vendored library
   SongTimeline.swift    Played rows in order with start times (from the patch)
   Module.swift          Non-Sendable libopenmpt handle
@@ -56,13 +60,13 @@ The first clean build compiles libopenmpt (30–90 s). CI runs both on macOS and
 
 - A libopenmpt module is not thread-safe. Every call on a given `openmpt_module` (render, seek, voice state, ctl) must come from one thread at a time.
 - `Module` and `Renderer` are deliberately not `Sendable`; `Renderer` takes its `Module` as `sending`. Keep it that way so misuse is a compile error.
-- The render callback must not block, allocate, or run consumer code. `Player` control calls enqueue commands that the render thread drains with a try-lock.
+- Nothing of ours runs on a real-time thread. The output's task renders ahead; `Player` control calls enqueue commands and wake it.
 - `ModuleInfo` owns its own module instance behind a `Mutex`, so it's `Sendable`. Don't share that instance with a renderer.
 
 ## Testing
 
 - Swift Testing (`import Testing`, `@Test`, `#expect`), not XCTest.
-- Test the binding layer: marshalling, error propagation, lifetimes, the real-time machinery (tick splitting, snapshot timing, events). Don't re-test libopenmpt's parsing or mixing.
+- Test the binding layer: marshalling, error propagation, lifetimes, the playback machinery (tick splitting, snapshot timing, events, rendering ahead). Don't re-test libopenmpt's parsing or mixing.
 - Fixtures are generated in code (`Tests/OpenMPTKitTests/Fixtures.swift` builds a small 4-channel MOD), so a fresh clone needs no sample files.
 - If a test needs a real S3M/XM/IT/MPTM file, use the BSD-licensed modules libopenmpt ships in `Sources/Clibopenmpt/test/` (`test.mod`, `test.s3m`, `test.xm`, `test.mptm`), located via `#filePath`.
 - Don't commit other module files. This repo is public and most scene modules have no license.

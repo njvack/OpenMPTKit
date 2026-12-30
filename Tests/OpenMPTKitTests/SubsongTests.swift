@@ -18,9 +18,9 @@ private let songData = Fixtures.mod(
 private let looping = 1
 private let jingle = 2
 
-/// Drives the render-thread core without an audio device.
+/// Drives the render core without an audio device.
 private final class Harness {
-    let core: RealtimeCore
+    let core: RenderCore
     let shared: PlayerShared
     private var framesRendered = 0
     private(set) var ordersHeard: Set<Int> = []
@@ -31,8 +31,8 @@ private final class Harness {
         let module = try Module(data: songData)
         let loop = module.timeline()?.loopSection
         let renderer = Renderer(module: module, sampleRate: sampleRate)
-        shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: 0, sampleRate: sampleRate, initialCapacity: 4096)
-        core = RealtimeCore(renderer: renderer, shared: shared, loop: loop)
+        shared = PlayerShared(channels: renderer.numChannels, voicesPerSlot: 0, sampleRate: sampleRate)
+        core = RenderCore(renderer: renderer, shared: shared, loop: loop)
     }
 
     func select(_ subsong: Int) throws {
@@ -41,12 +41,14 @@ private final class Harness {
     }
 
     func callback() {
-        let time = hostTime
+        for command in shared.takeCommands() {
+            core.apply(command, at: frame)
+        }
+        let frame = frame
         left.withUnsafeMutableBufferPointer { l in
             right.withUnsafeMutableBufferPointer { r in
                 core.render(
-                    left: l.baseAddress!, right: r.baseAddress!, frames: l.count,
-                    hostTime: time, ticksPerFrame: HostClock.ticksPerSecond / Double(sampleRate)
+                    left: l.baseAddress!, right: r.baseAddress!, frames: l.count, at: frame
                 )
             }
         }
@@ -68,17 +70,13 @@ private final class Harness {
         return nil
     }
 
-    var state: PlaybackState { shared.state(atHostTime: hostTime) }
+    var state: PlaybackState { shared.state(at: frame) }
 
     func drainEvents() -> [PlaybackEvent] {
-        shared.events.withLock { queue in
-            var events: [PlaybackEvent] = []
-            while let event = queue.pop() { events.append(event.event) }
-            return events
-        }
+        shared.takeEvents(upTo: .max)
     }
 
-    private var hostTime: UInt64 { HostClock.ticks(seconds: 1 + Double(framesRendered) / Double(sampleRate)) }
+    private var frame: Int64 { Int64(framesRendered) }
 }
 
 /// One callback, plus the short tail libopenmpt adds when it stops a song.
@@ -137,18 +135,6 @@ func subsongTimelinesMatchLibopenmptsLengths(name: String) throws {
     #expect(harness.state.order == 2 && harness.state.row == 0)
     #expect(harness.state.positionSeconds < 0.1)
     #expect(harness.drainEvents() == [.subsongChanged(looping), .row(order: 2, pattern: 2, row: 0)])
-}
-
-@Test func selectingWhilePausedReportsTheChange() throws {
-    let harness = try Harness()
-    harness.shared.send(.stop)
-    harness.callback()
-    _ = harness.drainEvents()
-    try harness.select(jingle)
-    harness.callback()
-    #expect(harness.drainEvents() == [.subsongChanged(jingle)])
-    #expect(harness.state.order == 3)
-    #expect(harness.state.isPaused)
 }
 
 @Test func aSubsongLoopsInPlace() throws {

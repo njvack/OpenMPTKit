@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 import OpenMPTKit
 
@@ -27,14 +26,9 @@ print(String(format: "Length:   %.1fs", info.durationSeconds))
 print("Press Ctrl-C to stop.")
 print("")
 
-let engine = AVAudioEngine()
-do {
-    try player.attach(to: engine)
-    try engine.start()
-} catch {
-    printError("Audio engine failed: \(error.localizedDescription)")
-    exit(1)
-}
+let output = AudioOutput()
+output.setPlayer(player)
+player.resume()
 
 // Rows arrive as they become audible; pattern text comes from ModuleInfo,
 // which is safe to read from any thread.
@@ -44,7 +38,6 @@ for await event in player.events {
         let cells = info.rowFormatted(pattern: pattern, row: row).joined(separator: " ")
         print(String(format: "%02d/%02d:%03d  ", order, pattern, row) + cells)
     case .ended:
-        engine.stop()
         exit(0)
     default:
         break
