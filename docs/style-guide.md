@@ -72,7 +72,7 @@ There are exactly three kinds of code:
 
 - **Single-owner** (`Module`, `Renderer`): not `Sendable`, no locks; the compiler enforces ownership.
 - **Shared, read-mostly** (`ModuleInfo`): a private module instance behind a `Mutex`. Short critical sections, no callbacks while holding it.
-- **Playback** (`Player`, `AudioOutput`): the output's task owns the renderer and works 2 seconds ahead, so it can lock and allocate. Commands go in through a queue; state comes out as per-tick snapshots; events leave through an `AsyncStream`.
+- **Playback** (`Player`, `AudioOutput`): the output's task owns the renderer and works ahead, so it can lock and allocate. Commands go in through a queue; state comes out as per-tick snapshots; events leave through an `AsyncStream`.
 
 Rules that follow:
 

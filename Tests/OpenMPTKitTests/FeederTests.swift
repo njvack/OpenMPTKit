@@ -17,6 +17,8 @@ private final class FakeSink: AudioSink {
     /// Left samples that are queued or were heard, by frame.
     private(set) var queued: [Int64: Float] = [:]
     var canFlushLater = true
+    /// How much it wants queued.
+    var seconds = 2.0
     var nextResult = EnqueueResult.queued
     private(set) var flushes = 0
     private(set) var resets = 0
@@ -27,10 +29,14 @@ private final class FakeSink: AudioSink {
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
 
-    func enqueue(_ audio: StereoAudio, at frame: Int64) -> EnqueueResult {
+    /// Instead of waiting, comes back as if there was a command.
+    func enqueue(_ audio: StereoAudio, at frame: Int64) async -> EnqueueResult {
+        guard Double(frame - clock.frame) < seconds * Double(sampleRate) else {
+            return .interrupted
+        }
         defer { nextResult = .queued }
         switch nextResult {
-        case .queued:
+        case .queued, .interrupted:
             break
         case .lost:
             flush()
@@ -43,6 +49,8 @@ private final class FakeSink: AudioSink {
         }
         return .queued
     }
+
+    func wait(for duration: Duration) async -> Bool { false }
 
     func flush() {
         flushes += 1
@@ -122,6 +130,26 @@ private final class Harness {
     #expect(h.sink.hasNoGaps)
     #expect(h.events() == [.started])
     #expect(abs(h.state.positionSeconds - 3) < 0.001)
+}
+
+@Test func queuesAsMuchAsTheSinkWantsUpToALimit() async throws {
+    let h = try await Harness()
+    await h.send(.looping(.forever), .paused(false))
+    h.sink.seconds = 10
+    await h.play(seconds: 1)
+    #expect(h.sink.end >= 11 * 48_000 && h.sink.end < 11 * 48_000 + 4800)
+    h.sink.seconds = 600
+    await h.play(seconds: 1)
+    #expect(h.sink.end >= 32 * 48_000 && h.sink.end < 32 * 48_000 + 4800)
+
+    // Nothing that is still to be heard was forgotten.
+    var rows: [Int] = []
+    for _ in 0..<240 {
+        rows.append(h.state.row)
+        #expect(h.shared.audio(at: h.shared.frame, frames: 100).left == h.sink.audio((h.shared.frame - 100)..<h.shared.frame))
+        h.sink.advance(seconds: 0.12)
+    }
+    #expect(rows == (0..<240).map { (16 + $0) % 64 })
 }
 
 @Test func pausingHoldsThePositionAndKeepsTheQueue() async throws {

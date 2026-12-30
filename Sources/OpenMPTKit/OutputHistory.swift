@@ -62,6 +62,14 @@ struct OutputHistory: ~Copyable, @unchecked Sendable {
         count = min(count + frames, capacity)
     }
 
+    /// The same audio, with room for twice as much.
+    func enlarged() -> OutputHistory {
+        var larger = OutputHistory(capacity: 2 * capacity)
+        let audio = audio(from: end - Int64(count), frames: count)
+        larger.append(left: audio.left, right: audio.right, frames: count, at: end - Int64(count))
+        return larger
+    }
+
     /// Forget `frame` and everything after it.
     mutating func removeAll(from frame: Int64) {
         guard frame < end else {

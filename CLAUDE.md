@@ -14,6 +14,7 @@ Sources/OpenMPTKit/     Swift API
   AudioOutput.swift     Plays a Player: the task that keeps the system's queue filled
   Feeder.swift          What that task does: render ahead, carry out commands
   SampleBufferSink.swift  The system's queue (AVSampleBufferAudioRenderer)
+  Interrupter.swift     Cuts that task's waiting short when there's a command
   RenderCore.swift      Renders and records: per-tick snapshots, events
   Looping.swift         What to do at the loop point: repeats and fade
   Looper.swift          Rendering side of Looping: counts loops, applies the fade
@@ -59,7 +60,7 @@ The first clean build compiles libopenmpt (30–90 s). CI runs both on macOS and
 
 - A libopenmpt module is not thread-safe. Every call on a given `openmpt_module` (render, seek, voice state, ctl) must come from one thread at a time.
 - `Module` and `Renderer` are deliberately not `Sendable`; `Renderer` takes its `Module` as `sending`. Keep it that way so misuse is a compile error.
-- Nothing of ours runs on a real-time thread. The output's task renders 2 seconds ahead; `Player` control calls enqueue commands and wake it.
+- Nothing of ours runs on a real-time thread. The output's task renders ahead; `Player` control calls enqueue commands and wake it.
 - `ModuleInfo` owns its own module instance behind a `Mutex`, so it's `Sendable`. Don't share that instance with a renderer.
 
 ## Testing

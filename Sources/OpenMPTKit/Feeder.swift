@@ -7,7 +7,11 @@ protocol AudioSink: AnyObject {
     func play()
     /// Stops the clock, and keeps what is queued.
     func pause()
-    func enqueue(_ audio: StereoAudio, at frame: Int64) -> EnqueueResult
+    /// Queues audio once the sink wants more. That is how the sink decides how
+    /// much is queued.
+    func enqueue(_ audio: StereoAudio, at frame: Int64) async -> EnqueueResult
+    /// Returns false if it was interrupted.
+    func wait(for duration: Duration) async -> Bool
     /// Drops everything that is queued.
     func flush()
     /// Drops what is queued from `frame` on, without interrupting what comes
@@ -19,6 +23,8 @@ protocol AudioSink: AnyObject {
 
 enum EnqueueResult {
     case queued
+    /// There's a command waiting. Nothing was queued.
+    case interrupted
     /// The system dropped some of the queue, for example because the output
     /// device changed.
     case lost
@@ -34,8 +40,10 @@ enum EnqueueResult {
 /// and renders it again from there, so that the join falls where new notes
 /// start.
 final class Feeder {
-    /// How much to have queued before starting to play, in seconds.
-    private static let startSeconds = 0.1
+    /// The most to queue, in seconds. The sink usually wants less, but over
+    /// AirPlay it may ask for minutes, which would all have to be remembered,
+    /// and rendered again when the sound changes.
+    private static let maxSeconds = 30.0
     /// How far ahead a change to the sound takes effect at the earliest, in
     /// seconds. Audio that is about to be heard can't be taken back.
     private static let changeSeconds = 0.1
@@ -43,15 +51,17 @@ final class Feeder {
     private let sink: any AudioSink
     private let sampleRate: Int
     private var core: RenderCore?
-    /// The frame after the last one queued.
+    /// The frame after the last one rendered.
     private var end: Int64 = 0
+    /// The frame after the last one queued. What is rendered and not queued is
+    /// in the player's `OutputHistory`.
+    private var queued: Int64 = 0
     /// Whether the user wants to hear something. The sink may still be waiting
     /// for its first audio.
     private(set) var isPlaying = false
     private var isSinkPlaying = false
     /// Whether the player is at the start because it was stopped, or is new.
     private var isStopped = true
-    private var hasLostAudio = false
 
     init(sink: any AudioSink, sampleRate: Int) {
         self.sink = sink
@@ -67,21 +77,17 @@ final class Feeder {
         core = newCore
         isPlaying = false
         isStopped = true
-        hasLostAudio = false
         newCore?.shared.attach(to: sink.clock)
     }
 
-    /// Carries out waiting commands and fills the sink. Call after a command,
-    /// and well within `PlayerShared.lookAhead` while playing.
+    /// Carries out waiting commands and keeps the sink filled, until it's
+    /// interrupted or there's nothing left to do.
     func update() async {
-        if hasLostAudio {
-            replay()
-        }
         repeat {
             // Between chunks, so that dragging a slider doesn't wait for a
             // whole queue that will be thrown away.
             await applyCommands()
-        } while renderChunk()
+        } while await queueChunk()
     }
 }
 
@@ -123,7 +129,7 @@ private extension Feeder {
         if soundChanged {
             await renderAgain()
         }
-        startIfReady()
+        startSink()
     }
 
     func pause() {
@@ -149,12 +155,12 @@ private extension Feeder {
         }
     }
 
-    func startIfReady() {
-        guard isPlaying, !isSinkPlaying, end - now >= frames(Self.startSeconds) else {
-            return
+    /// Once there's something to hear. The system may wait for more.
+    func startSink() {
+        if isPlaying, !isSinkPlaying, queued > now {
+            sink.play()
+            isSinkPlaying = true
         }
-        sink.play()
-        isSinkPlaying = true
     }
 
     func pauseSink() {
@@ -170,19 +176,48 @@ private extension Feeder {
         pauseSink()
         sink.flush()
         end = now
+        queued = end
         core?.shared.removeAll(after: end)
     }
 
-    /// Queues one more chunk. Returns false if there's enough.
-    func renderChunk() -> Bool {
+    /// Queues one more chunk. Returns false when it's time to stop.
+    func queueChunk() async -> Bool {
         guard let core else {
             return false
         }
         // If we fell behind, what we would have played is too late.
         end = max(end, now)
-        guard end - now < frames(PlayerShared.lookAhead) else {
-            return false
+        queued = max(queued, now)
+        guard queued - now < frames(Self.maxSeconds) else {
+            return isPlaying ? await sink.wait(for: .milliseconds(250)) : false
         }
+        if queued == end {
+            render(core)
+        }
+        let first = queued
+        let count = min(Int(end - first), PlayerShared.chunkFrames)
+        let audio = core.shared.output.withLock { $0.audio(from: first, frames: count) }
+        switch await sink.enqueue(audio, at: first) {
+        case .queued:
+            queued += Int64(count)
+            startSink()
+            return true
+        case .interrupted:
+            return false
+        case .lost:
+            queueAgain()
+            return true
+        case .failed:
+            sink.reset()
+            isSinkPlaying = false
+            core.shared.attach(to: sink.clock)
+            queued = now
+            // Not right away, in case it keeps failing.
+            return await sink.wait(for: .milliseconds(250))
+        }
+    }
+
+    func render(_ core: RenderCore) {
         let count = PlayerShared.chunkFrames
         var left = [Float](repeating: 0, count: count)
         var right = left
@@ -193,58 +228,31 @@ private extension Feeder {
                 }
             }
         }
-        let result = sink.enqueue(StereoAudio(left: left, right: right), at: end)
         end += Int64(count)
-        switch result {
-        case .queued:
-            break
-        case .lost:
-            replay()
-        case .failed:
-            sink.reset()
-            isSinkPlaying = false
-            core.shared.attach(to: sink.clock)
-            // Not right away, in case it keeps failing.
-            hasLostAudio = true
-            return false
-        }
-        startIfReady()
-        return true
     }
 
-    /// Renders what is queued again, from the next row on, because the sound
+    /// Goes back to the next row and renders from there again, because the sound
     /// has changed. If that row isn't rendered yet, the change is in time.
     func renderAgain() async {
         guard let core, let row = core.shared.rowStart(atOrAfter: now + frames(Self.changeSeconds)) else {
             return
         }
-        if await sink.flush(from: row.frame) == false {
-            replay(upTo: row.frame)
+        if queued > row.frame {
+            if await sink.flush(from: row.frame) {
+                queued = row.frame
+            } else {
+                queueAgain()
+            }
         }
         core.shared.removeAll(after: row.frame)
         core.goBack(to: row)
         end = row.frame
     }
 
-    /// Queues audio again that was rendered before, from what is heard now up
-    /// to `last`, or to the end.
-    func replay(upTo last: Int64? = nil) {
-        guard let core else {
-            return
-        }
-        hasLostAudio = false
+    /// Drops the queue, to fill it again with what is rendered already.
+    func queueAgain() {
         pauseSink()
         sink.flush()
-        let first = now
-        let count = Int((last ?? end) - first)
-        guard count > 0 else {
-            return
-        }
-        let audio = core.shared.output.withLock { $0.audio(from: first, frames: count) }
-        if case .queued = sink.enqueue(audio, at: first) {
-            startIfReady()
-        } else {
-            hasLostAudio = true
-        }
+        queued = now
     }
 }

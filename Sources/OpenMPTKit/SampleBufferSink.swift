@@ -5,13 +5,15 @@ import AVFoundation
 /// ahead of time, so pausing and seeking don't have to wait for the speaker.
 final class SampleBufferSink: AudioSink {
     private let sampleRate: Int
+    private let interrupter: Interrupter
     private let format: CMAudioFormatDescription
     private var synchronizer: AVSampleBufferRenderSynchronizer
     private var renderer: AVSampleBufferAudioRenderer
     private var receiver: AVSampleBufferAudioRenderer.Receiver
 
-    init(sampleRate: Int) {
+    init(sampleRate: Int, interrupter: Interrupter) {
         self.sampleRate = sampleRate
+        self.interrupter = interrupter
         format = Self.format(sampleRate: sampleRate)
         synchronizer = AVSampleBufferRenderSynchronizer()
         renderer = AVSampleBufferAudioRenderer()
@@ -33,19 +35,32 @@ final class SampleBufferSink: AudioSink {
 
     func pause() { synchronizer.rate = 0 }
 
-    func enqueue(_ audio: StereoAudio, at frame: Int64) -> EnqueueResult {
-        let buffer = Self.sampleBuffer(audio, format: format, at: time(frame))
-        switch receiver.enqueueImmediately(CMReadySampleBuffer(buffer)) {
-        case .enqueued:
-            return .queued
-        case .enqueuedWithSuggestedFlush, .cancelledDueToFlush:
-            return .lost
-        case .cancelledDueToError:
-            return .failed
-        @unknown default:
-            return .failed
+    func enqueue(_ audio: StereoAudio, at frame: Int64) async -> EnqueueResult {
+        let buffer = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(
+            Self.sampleBuffer(audio, format: format, at: time(frame))
+        )
+        let box = ReceiverBox(receiver: receiver)
+        return await interrupter.run {
+            do {
+                switch try await box.receiver.enqueue(buffer) {
+                case .enqueued:
+                    return .queued
+                case .enqueuedWithSuggestedFlush, .cancelledDueToFlush:
+                    return .lost
+                case .cancelledDueToError:
+                    return .failed
+                @unknown default:
+                    return .failed
+                }
+            } catch is CancellationError {
+                return .interrupted
+            } catch {
+                return .failed
+            }
         }
     }
+
+    func wait(for duration: Duration) async -> Bool { await interrupter.wait(for: duration) }
 
     func flush() { receiver.flush() }
 
@@ -111,6 +126,13 @@ extension SampleBufferSink {
 
 private extension SampleBufferSink {
     func time(_ frame: Int64) -> CMTime { CMTime(value: frame, timescale: CMTimeScale(sampleRate)) }
+}
+
+/// Lets a wait for the receiver be cancelled on its own. Only `enqueue` makes
+/// one, and it waits until that task is done before anyone uses the receiver
+/// again, so it is never accessed concurrently.
+private struct ReceiverBox: @unchecked Sendable {
+    let receiver: AVSampleBufferAudioRenderer.Receiver
 }
 
 /// The system's own idea of what is being heard, wherever it's playing.

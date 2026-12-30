@@ -5,8 +5,8 @@ import Synchronization
 ///
 /// Three ways in, one per kind of caller:
 ///
-/// - **Audio**: the output you give the player to renders it, 2 seconds ahead
-///   of what is heard.
+/// - **Audio**: the output you give the player to renders it, ahead of what
+///   is heard.
 /// - **UI** polls `state` whenever it draws: it returns what is audible
 ///   right now, extrapolated within the tick.
 /// - **App logic** reads `events`: rows, seeks, pause/resume, end of song,

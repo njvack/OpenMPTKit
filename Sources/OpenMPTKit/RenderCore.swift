@@ -166,7 +166,26 @@ struct SnapshotRing: ~Copyable, @unchecked Sendable {
         count = min(count + 1, capacity)
     }
 
-/// Forget every snapshot that starts after `frame`.
+    /// Whether appending would overwrite the state at `frame` or a later one.
+    func isFull(keeping frame: Int64) -> Bool {
+        count == capacity && (capacity == 1 || slots[slotIndex(age: count - 2)].start > frame)
+    }
+
+    /// The same snapshots, with room for twice as many.
+    func enlarged() -> SnapshotRing {
+        var larger = SnapshotRing(capacity: 2 * capacity, channels: channels, voicesPerSlot: voicesPerSlot)
+        for age in stride(from: count - 1, through: 0, by: -1) {
+            let i = slotIndex(age: age)
+            larger.append { snapshot, vu, voices in
+                snapshot = slots[i]
+                _ = vu.update(from: vuBuffer(i))
+                _ = voices.update(from: voiceBuffer(i))
+            }
+        }
+        return larger
+    }
+
+    /// Forget every snapshot that starts after `frame`.
     mutating func removeAll(after frame: Int64) {
         while count > 0, slots[slotIndex(age: 0)].start > frame {
             next = (next - 1 + capacity) % capacity
@@ -284,14 +303,8 @@ struct StoppedClock: PlaybackClock {
 /// The thread-safe half of a player: everything that both the output's task
 /// and other threads touch.
 final class PlayerShared: Sendable {
-    /// How far ahead of what's heard to render, in seconds. More rides out
-    /// longer hold-ups; less wastes less when the user seeks.
-    static let lookAhead = 2.0
     /// Frames rendered at a time.
     static let chunkFrames = 2400
-    /// Shortest tick we plan for: 2.5 ms (tempo 1000, the most any format
-    /// allows).
-    static let minTickSeconds = 0.0025
     /// Longest stretch of recent output a reader can ask for.
     static let maxOutputWindow = 8192
 
@@ -313,11 +326,9 @@ final class PlayerShared: Sendable {
         self.channels = channels
         self.voicesPerSlot = voicesPerSlot
         self.sampleRate = sampleRate
-        let seconds = Self.lookAhead + Double(Self.chunkFrames) / Double(sampleRate)
-        // Two more, for the state being heard and one written by a seek.
-        let ticks = Int((seconds / Self.minTickSeconds).rounded(.up)) + 2
-        snapshots = Mutex(SnapshotRing(capacity: ticks, channels: channels, voicesPerSlot: voicesPerSlot))
-        output = Mutex(OutputHistory(capacity: Self.maxOutputWindow + Int((seconds * Double(sampleRate)).rounded(.up))))
+        // These grow as the system asks for more.
+        snapshots = Mutex(SnapshotRing(capacity: 128, channels: channels, voicesPerSlot: voicesPerSlot))
+        output = Mutex(OutputHistory(capacity: 2 * sampleRate))
     }
 
     // MARK: Output
@@ -332,6 +343,31 @@ final class PlayerShared: Sendable {
     func setWake(_ wake: (@Sendable () -> Void)?) {
         self.wake.withLock { $0 = wake }
         wake?()
+    }
+
+    // MARK: Recording
+
+    func record(
+        _ fill: (inout Snapshot, UnsafeMutableBufferPointer<ChannelVU>, UnsafeMutableBufferPointer<openmpt_voice_state>) -> Void
+    ) {
+        let now = frame
+        snapshots.withLock { ring in
+            if ring.isFull(keeping: now) {
+                ring = ring.enlarged()
+            }
+            ring.append(fill)
+        }
+    }
+
+    func record(left: UnsafePointer<Float>, right: UnsafePointer<Float>, frames: Int, at frame: Int64) {
+        // Keep what isn't heard yet, and what a scope may ask for.
+        let first = self.frame - Int64(Self.maxOutputWindow)
+        output.withLock { output in
+            while Int(frame + Int64(frames) - first) > output.capacity {
+                output = output.enlarged()
+            }
+            output.append(left: left, right: right, frames: frames, at: frame)
+        }
     }
 
     // MARK: Commands
@@ -499,7 +535,7 @@ final class RenderCore {
             }
             done += n
         }
-        shared.output.withLock { $0.append(left: left, right: right, frames: frames, at: frame) }
+        shared.record(left: left, right: right, frames: frames, at: frame)
     }
 
     /// Carries out a command that changes the song's position or its sound,
@@ -597,7 +633,7 @@ final class RenderCore {
         let ended = self.ended
         let positionSeconds = module.positionSeconds + looper.positionOffset
         let gain = looper.gain
-        shared.snapshots.withLock { $0.append { s, vu, voices in
+        shared.record { s, vu, voices in
             s.start = frame
             s.frames = Int32(clamping: frames)
             s.positionSeconds = positionSeconds
@@ -615,6 +651,6 @@ final class RenderCore {
                 vu[c] = ChannelVU(left: module.channelVULeft(c) * gain, right: module.channelVURight(c) * gain)
             }
             s.voiceCount = voices.isEmpty ? 0 : Int32(module.voiceStates(into: voices))
-        } }
+        }
     }
 }

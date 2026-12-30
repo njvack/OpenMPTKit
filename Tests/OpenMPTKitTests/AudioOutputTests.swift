@@ -45,6 +45,21 @@ import Testing
     #expect(await ended.value)
 }
 
+/// We queue only what the system asks for, so it has to ask for enough to ride
+/// out a hold-up.
+@Test func theSystemAsksForEnoughAudio() async throws {
+    let player = try Player(data: Fixtures.modData)
+    let output = AudioOutput()
+    output.volume = 0
+    output.setPlayer(player)
+    player.resume()
+    try await wait { player.state.positionSeconds > 1 }
+    let frames = player.shared.output.withLock { $0.end } - player.shared.frame
+    let seconds = Double(frames) / 48_000
+    print("Seconds queued ahead: \(seconds)")
+    #expect(seconds > 0.25)
+}
+
 /// Gives up after 10 seconds, so a failure doesn't hang the tests.
 private func wait(until condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(10)

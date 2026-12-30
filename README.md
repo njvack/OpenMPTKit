@@ -113,7 +113,7 @@ player.pause()
 
 Three consumers, three mechanisms:
 
-- **Audio** is rendered by the output's own task, 2 seconds ahead of what is heard, and queued with the system's `AVSampleBufferAudioRenderer`. AirPlay can stream that ahead of time, so pausing and seeking don't have to wait for the speaker. Control calls wake the task and return right away.
+- **Audio** is rendered by the output's own task, ahead of what is heard, and queued with the system's `AVSampleBufferAudioRenderer`, which decides how much it wants. AirPlay can stream that ahead of time, so pausing and seeking don't have to wait for the speaker. Control calls wake the task and return right away.
 - **UI** polls `player.state` whenever it draws. It is the state that is *audible now*, going by the system player's own clock.
 - **App logic** reads `player.events`, an `AsyncStream<PlaybackEvent>`: `.started`, `.paused`, `.resumed`, `.stopped`, `.seeked`, `.row(order:pattern:row:)`, `.subsongChanged`, `.ended`. Events arrive when they become audible, in order, and are never dropped, even if nobody polls `state`. Each read of `events` is a new subscription.
 
