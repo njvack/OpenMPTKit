@@ -65,15 +65,15 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 @Test func snapshotsCarryVoices() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
     let shared = PlayerShared(channels: 4, voicesPerSlot: 8, sampleRate: 48_000)
-    let core = RealtimeCore(renderer: renderer, shared: shared)
+    let core = RenderCore(renderer: renderer, shared: shared)
     var l = [Float](repeating: 0, count: 1024)
     var r = l
     l.withUnsafeMutableBufferPointer { lp in
         r.withUnsafeMutableBufferPointer { rp in
-            core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 1024, hostTime: 1_000, ticksPerFrame: 1)
+            core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 1024, at: 0)
         }
     }
-    let s = shared.state(atHostTime: 10_000)
+    let s = shared.state(at: 10_000)
     #expect(s.voices.count == 4)
     #expect(s.voices[0].isActive && s.voices[0].sample == 1)
 }
@@ -81,15 +81,15 @@ private func renderSeconds(_ module: Module, _ seconds: Double) {
 @Test func voiceCaptureCanBeDisabled() throws {
     let renderer = Renderer(module: try Module(data: Fixtures.modData))
     let shared = PlayerShared(channels: 4, voicesPerSlot: 0, sampleRate: 48_000)
-    let core = RealtimeCore(renderer: renderer, shared: shared)
+    let core = RenderCore(renderer: renderer, shared: shared)
     var l = [Float](repeating: 0, count: 512)
     var r = l
     l.withUnsafeMutableBufferPointer { lp in
         r.withUnsafeMutableBufferPointer { rp in
-            core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 512, hostTime: 1_000, ticksPerFrame: 1)
+            core.render(left: lp.baseAddress!, right: rp.baseAddress!, frames: 512, at: 0)
         }
     }
-    #expect(shared.state(atHostTime: 10_000).voices.isEmpty)
+    #expect(shared.state(at: 10_000).voices.isEmpty)
 }
 
 @Test func loopedVoiceExtrapolationWraps() throws {

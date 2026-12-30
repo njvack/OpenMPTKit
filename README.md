@@ -26,7 +26,7 @@ Sources/
     swift/             module.modulemap exposing libopenmpt.h to Swift
   OpenMPTKit/          Swift wrapper (Player, ModuleInfo, Renderer, Module)
   mptinfo/             CLI: dump module metadata
-  mptplay/             CLI: play a module via AVAudioEngine
+  mptplay/             CLI: play a module
 Tests/OpenMPTKitTests/
 patches/               Local patches applied to the vendored source
 scripts/               update-libopenmpt.sh
@@ -86,26 +86,26 @@ push and pull request. The manual **Update libopenmpt** workflow runs
 ## Swift API
 
 The API is built so that Swift 6 strict concurrency makes misuse a compile
-error. Three layers:
+error. The layers:
 
 | Type | Sendable | Use it for |
 | --- | --- | --- |
-| `Player` | yes | Real-time playback through `AVAudioEngine`; control and state from any thread or actor. |
+| `Player` | yes | Playback on an `AudioOutput`; control and state from any thread or actor. |
+| `AudioOutput` | yes | Queues a player's audio with the system. Keep one, and give it each song's player. |
 | `ModuleInfo` | yes | Metadata, names, order list and pattern data, from anywhere. |
 | `Renderer` / `Module` | no | Single-owner rendering for offline export, AUv3 hosts and tests. |
 
 ### Playback
 
 ```swift
-import AVFoundation
 import OpenMPTKit
 
 let player = try Player(url: songURL)   // owns its own libopenmpt instances
-let engine = AVAudioEngine()            // you own the engine and the graph
-try player.attach(to: engine)           // or engine.attach(player.makeSourceNode())
-try engine.start()
+let output = AudioOutput()              // keep it; it plays one player at a time
+output.setPlayer(player)
+player.resume()
 
-player.seek(order: 3)                   // queued; applied on the next render callback
+player.seek(order: 3)                   // heard as soon as the output can
 player.setControl(.emulateAmiga(true))
 player.setLooping(.repeats(1, fadeOut: 8))  // go around once more, then fade
 player.pause()
@@ -113,13 +113,13 @@ player.pause()
 
 Three consumers, three mechanisms:
 
-- **Audio** pulls through the source node. Control calls enqueue a command; the render callback drains the queue with a try-lock, so the audio thread never blocks or allocates.
-- **UI** polls `player.state` whenever it draws. It is the state that is *audible now*: latency compensation and host timestamps are handled internally.
+- **Audio** is rendered by the output's own task, 2 seconds ahead of what is heard, and queued with the system's `AVSampleBufferAudioRenderer`. AirPlay can stream that ahead of time, so pausing and seeking don't have to wait for the speaker. Control calls wake the task and return right away.
+- **UI** polls `player.state` whenever it draws. It is the state that is *audible now*, going by the system player's own clock.
 - **App logic** reads `player.events`, an `AsyncStream<PlaybackEvent>`: `.started`, `.paused`, `.resumed`, `.stopped`, `.seeked`, `.row(order:pattern:row:)`, `.subsongChanged`, `.ended`. Events arrive when they become audible, in order, and are never dropped, even if nobody polls `state`. Each read of `events` is a new subscription.
 
-Under the hood the render callback splits its buffer at libopenmpt tick boundaries (which doesn't change the audio; a test checks it's bit-identical) and stores one snapshot per tick. `state` picks the snapshot audible now and extrapolates the playhead (`positionSeconds`, `tickProgress`, voice sample positions) within the tick.
+Under the hood the renderer splits its buffer at libopenmpt tick boundaries (which doesn't change the audio; a test checks it's bit-identical) and stores one snapshot per tick. `state` picks the snapshot audible now and extrapolates the playhead (`positionSeconds`, `tickProgress`, voice sample positions) within the tick.
 
-The snapshot ring is sized in ticks from the output's reported latency plus one maximum-size render callback. Re-read the latency with `updatePresentationLatency(from:)` after route changes. Reported latencies can be wrong, especially over Bluetooth; `setLatencyAdjustment(_:)` adds a user A/V-sync calibration.
+Pausing stops the clock. A seek drops what is queued and starts again. A change to the sound (a render parameter, a muted channel, looping) goes back to the next row that is at least 0.1 seconds away and renders the queue again from there. See `docs/design.md`.
 
 ```swift
 // In a display-link or TimelineView tick:
