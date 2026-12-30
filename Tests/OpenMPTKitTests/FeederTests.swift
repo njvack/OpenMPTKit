@@ -9,7 +9,9 @@ private let sampleRate = 48_000
 private final class FakeSink: AudioSink {
     private final class Clock: PlaybackClock {
         let value = Atomic<Int64>(0)
-        var frame: Int64 { value.load(ordering: .relaxed) }
+        /// How far it moves each time someone looks.
+        let step = Atomic<Int64>(0)
+        var frame: Int64 { value.add(step.load(ordering: .relaxed), ordering: .relaxed).oldValue }
     }
 
     private let fakeClock = Clock()
@@ -75,6 +77,10 @@ private final class FakeSink: AudioSink {
             fakeClock.value.add(Int64(seconds * Double(sampleRate)), ordering: .relaxed)
         }
     }
+
+    /// Makes time pass while the feeder works, `frames` for each look at the
+    /// clock.
+    func run(frames: Int64) { fakeClock.step.store(frames, ordering: .relaxed) }
 
     /// Whether every frame up to `end` has audio.
     var hasNoGaps: Bool { (0..<end).allSatisfy { queued[$0] != nil } }
@@ -150,6 +156,16 @@ private final class Harness {
         h.sink.advance(seconds: 0.12)
     }
     #expect(rows == (0..<240).map { (16 + $0) % 64 })
+}
+
+@Test func catchesUpWhileTheClockRuns() async throws {
+    let h = try await Harness()
+    await h.send(.looping(.forever), .paused(false))
+    h.sink.advance(seconds: 5)
+    h.sink.run(frames: 1)
+    await h.feeder.update()
+    h.sink.run(frames: 0)
+    #expect(h.sink.end >= 7 * 48_000)
 }
 
 @Test func pausingHoldsThePositionAndKeepsTheQueue() async throws {
